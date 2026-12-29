@@ -19,6 +19,8 @@ public sealed class GuardedEjectionTests : IDisposable
     private readonly List<KeyValuePair<UUID, UUID>> pairs;
     private readonly GuardedGroupEjection service;
     private bool owner, gone, stale, lost, timeout, stillPresent;
+    private bool botOwner = true, extraOwner;
+    private GroupPowers defaultPowers;
     private UUID agent;
     private string powers = default(GroupRole).Powers.ToString();
     private GuardedEjectionRequest Request => new(Guid.Parse(bot.ToString()), DateTimeOffset.UtcNow.AddSeconds(20), Execute: true);
@@ -58,14 +60,15 @@ public sealed class GuardedEjectionTests : IDisposable
             });
     }
 
-    private Task<GroupRosterDto> Roster(string id, CancellationToken ct)
+    private Task<GroupMemberData> Roster(UUID id, CancellationToken ct)
     {
-        Assert.Equal(group.ToString(), id);
+        Assert.Equal(group, id);
         Assert.Equal(0, gate.CurrentCount);
-        var members = new List<GroupMemberDto> { new(bot.ToString(), null, null, true, 0, "") };
+        var members = new List<GroupMemberDto> { new(bot.ToString(), null, null, botOwner, 0, "") };
+        if (extraOwner) members.Add(new(UUID.Random().ToString(), null, null, true, 0, ""));
         if (!gone) members.Add(new(avatar.ToString(), "Tenant", null, owner, 0, powers));
-        return Task.FromResult(new GroupRosterDto(id, UUID.Random().ToString(), members.Count,
-            DateTimeOffset.UtcNow.AddMinutes(stale ? -10 : 0), DateTimeOffset.UtcNow, members));
+        return Task.FromResult(new GroupMemberData(new GroupRosterDto(id.ToString(), UUID.Random().ToString(), members.Count,
+            DateTimeOffset.UtcNow.AddMinutes(stale ? -10 : 0), DateTimeOffset.UtcNow, members), defaultPowers));
     }
 
     [Fact]
@@ -117,6 +120,69 @@ public sealed class GuardedEjectionTests : IDisposable
         }
         Assert.Contains(await service.RunAsync(group, avatar, Request, default), new[] { "protected", "unverified" });
         Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task Zero_count_and_no_default_rows_require_complete_custom_roles_even_for_a_tenant_tag()
+    {
+        definitions[UUID.Zero] = definitions[UUID.Zero] with { Members = 0 };
+        pairs.RemoveAll(p => p.Key == UUID.Zero);
+        var preview = Request with { Execute = false };
+        Assert.Equal("eligible", await service.RunAsync(group, avatar, preview, default));
+        Assert.Empty(calls);
+
+        // A builder may have identical powers and still be wearing the tenant tag.
+        definitions[builder] = definitions[builder] with { Members = 2 };
+        pairs.Add(new(builder, avatar));
+        Assert.Equal("protected", await service.RunAsync(group, avatar, Request, default));
+        Assert.Empty(calls);
+    }
+
+    [Theory]
+    [InlineData("missing-owner")]
+    [InlineData("unassigned-owner")]
+    [InlineData("empty")]
+    [InlineData("unexpected-default-row")]
+    [InlineData("unknown-role")]
+    [InlineData("foreign-member")]
+    [InlineData("duplicate")]
+    [InlineData("missing-custom-row")]
+    [InlineData("undeclared-custom-row")]
+    [InlineData("wrong-default-mask")]
+    [InlineData("wrong-member-mask")]
+    [InlineData("stale")]
+    public async Task An_implicit_default_never_overrides_conflicting_evidence(string scenario)
+    {
+        definitions[UUID.Zero] = definitions[UUID.Zero] with { Members = 0 };
+        pairs.RemoveAll(p => p.Key == UUID.Zero);
+        switch (scenario)
+        {
+            case "missing-owner": botOwner = false; break;
+            case "unassigned-owner": extraOwner = true; break;
+            case "empty": pairs.Clear(); break;
+            case "unexpected-default-row": pairs.Add(new(UUID.Zero, bot)); break;
+            case "unknown-role": pairs.Add(new(UUID.Random(), bot)); break;
+            case "foreign-member": pairs.Add(new(builder, UUID.Random())); break;
+            case "duplicate": pairs.Add(pairs[0]); break;
+            case "missing-custom-row": definitions[builder] = definitions[builder] with { Members = 2 }; break;
+            case "undeclared-custom-row": definitions[builder] = definitions[builder] with { Members = 0 }; break;
+            case "wrong-default-mask": defaultPowers = (GroupPowers)0x10; break;
+            case "wrong-member-mask": powers = ((GroupPowers)0x10).ToString(); break;
+            case "stale": stale = true; break;
+        }
+
+        Assert.Equal("unverified", await service.RunAsync(group, avatar, Request, default));
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task An_implicit_default_still_requires_confirmation_after_one_dispatch()
+    {
+        definitions[UUID.Zero] = definitions[UUID.Zero] with { Members = 0 };
+        pairs.RemoveAll(p => p.Key == UUID.Zero);
+        stillPresent = true;
+        Assert.Equal("unconfirmed", await service.RunAsync(group, avatar, Request, default));
+        Assert.Equal(avatar, Assert.Single(calls));
     }
 
     [Fact]
