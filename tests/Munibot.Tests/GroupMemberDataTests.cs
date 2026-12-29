@@ -108,6 +108,22 @@ public sealed class GroupMemberDataTests
     }
 
     [Fact]
+    public void A_repeatable_view_retains_the_conflicting_server_total_for_authorization()
+    {
+        var xml = Response().Replace("<integer>2</integer>", "<integer>3</integer>");
+        var first = Read(xml);
+        var second = Read(xml);
+        Assert.True(second.ConfirmsRows(first));
+        Assert.Equal(2, second.Roster.MemberCount);
+        Assert.Equal(3, second.ReportedCount);
+        Assert.False(second.CountMatches);
+        Assert.False(first.ConfirmsRows(first));
+        Assert.False(Read(xml.Replace(tenant.ToString(), UUID.Random().ToString())).ConfirmsRows(first));
+        Assert.False(Read(xml.Replace("<string>Y", "<string>N")).ConfirmsRows(first));
+        Assert.False(Read(xml.Replace("FFFFFFFFFFFFFFFF", "0")).ConfirmsRows(first));
+    }
+
+    [Fact]
     public void Rejects_incomplete_ambiguous_or_misdirected_responses_without_echoing_wire_data()
     {
         var xml = Response();
@@ -117,7 +133,7 @@ public sealed class GroupMemberDataTests
             xml.Replace(agent.ToString(), UUID.Random().ToString()),
             xml.Replace(tenant.ToString(), agent.ToString()),
             xml.Replace(tenant.ToString(), UUID.Zero.ToString()),
-            xml.Replace("<integer>2</integer>", "<integer>3</integer>"),
+            xml.Replace("<integer>2</integer>", "<integer>-1</integer>"),
             xml.Replace("default_powers", "missing"),
             xml.Replace("agent_id", "missing"),
             Response("<key>owner</key><string>maybe</string>"),

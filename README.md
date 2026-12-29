@@ -284,6 +284,14 @@ decimal. Both masks must match the zero-ID Everyone role.
   distinct assignees. Missing, mixed, duplicate or unresolved evidence blocks
   removal. The display roles endpoint and UDP roster fallback cannot authorize it.
 
+If the server total differs from the number of roster entries, the ordinary
+member and role views require a second read with identical IDs, owner flags
+and powers. They show the number of entries received. A role lookup also
+compares the group profile count for diagnostics. Neither a repeated roster
+nor a profile count can override a conflict for removal. The guard can still
+protect a known owner or additional role, but cannot report eligibility,
+absence or confirmed removal from an inconsistent total.
+
 Before enabling removal, preview a known Everyone-only tenant and a builder
 wearing the same title with `"execute": false`. Expect `eligible` and `protected`
 respectively. Confirm that membership is unchanged.

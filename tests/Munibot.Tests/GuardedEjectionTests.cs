@@ -21,6 +21,7 @@ public sealed class GuardedEjectionTests : IDisposable
     private bool owner, gone, stale, lost, timeout, stillPresent;
     private bool botOwner = true, extraOwner;
     private GroupPowers defaultPowers;
+    private int? reportedCount, countAfterWrite;
     private UUID agent;
     private string powers = default(GroupRole).Powers.ToString();
     private GuardedEjectionRequest Request => new(Guid.Parse(bot.ToString()), DateTimeOffset.UtcNow.AddSeconds(20), Execute: true);
@@ -68,7 +69,34 @@ public sealed class GuardedEjectionTests : IDisposable
         if (extraOwner) members.Add(new(UUID.Random().ToString(), null, null, true, 0, ""));
         if (!gone) members.Add(new(avatar.ToString(), "Tenant", null, owner, 0, powers));
         return Task.FromResult(new GroupMemberData(new GroupRosterDto(id.ToString(), UUID.Random().ToString(), members.Count,
-            DateTimeOffset.UtcNow.AddMinutes(stale ? -10 : 0), DateTimeOffset.UtcNow, members), defaultPowers));
+            DateTimeOffset.UtcNow.AddMinutes(stale ? -10 : 0), DateTimeOffset.UtcNow, members), defaultPowers,
+            (gone ? countAfterWrite : reportedCount) ?? members.Count));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Conflicting_totals_block_preview_execution_and_absence_claims(int total)
+    {
+        reportedCount = total;
+        Assert.Equal("unverified", await service.RunAsync(group, avatar, Request with { Execute = false }, default));
+        Assert.Equal("unverified", await service.RunAsync(group, avatar, Request, default));
+        Assert.Equal("unverified", await service.RunAsync(group, UUID.Random(), Request, default));
+        definitions[UUID.Zero] = definitions[UUID.Zero] with { Members = 0 };
+        pairs.RemoveAll(p => p.Key == UUID.Zero);
+        Assert.Equal("unverified", await service.RunAsync(group, avatar, Request, default));
+        pairs.Add(new(builder, avatar));
+        Assert.Equal("protected", await service.RunAsync(group, avatar, Request, default));
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task A_conflicting_post_write_count_cannot_confirm_removal()
+    {
+        countAfterWrite = 2;
+        Assert.Equal("unconfirmed", await service.RunAsync(group, avatar, Request, default));
+        Assert.Equal(avatar, Assert.Single(calls));
     }
 
     [Fact]

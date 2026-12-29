@@ -62,14 +62,15 @@ internal sealed class GuardedGroupEjection(
             var members = snapshot.Roster;
             if (!Current(members, group, started, bot)) return "unverified";
             var member = members.Members.FirstOrDefault(m => UUID.Parse(m.AvatarId) == avatar);
-            if (member == null) return "not-member";
+            if (member == null) return snapshot.CountMatches ? "not-member" : "unverified";
             if (member.IsOwner) return "protected";
             var definitions = await roles(group, ct);
             if (!definitions.TryGetValue(UUID.Zero, out var everyone)) return "unverified";
             var pairs = await assignments(group, ct);
             var decision = CheckRoles(group, avatar, members, definitions, pairs);
             if (decision != null) return decision;
-            if (snapshot.DefaultPowers != everyone.Powers || member.Powers != everyone.Powers.ToString()) return "unverified";
+            if (!snapshot.CountMatches || snapshot.DefaultPowers != everyone.Powers ||
+                member.Powers != everyone.Powers.ToString()) return "unverified";
 
             if (clock.GetUtcNow() >= request.ExpiresAt || agent() != bot) return "unverified";
             ct.ThrowIfCancellationRequested();
@@ -80,9 +81,9 @@ internal sealed class GuardedGroupEjection(
 
             // The grid's operation acknowledgement identifies only the group.
             var after = clock.GetUtcNow();
-            var check = (await roster(group, ct)).Roster;
-            return Current(check, group, after, bot) && !check.Members.Any(m => UUID.Parse(m.AvatarId) == avatar)
-                ? "removed" : "unconfirmed";
+            var check = await roster(group, ct);
+            return check.CountMatches && Current(check.Roster, group, after, bot) &&
+                !check.Roster.Members.Any(m => UUID.Parse(m.AvatarId) == avatar) ? "removed" : "unconfirmed";
         }
         finally { operations.Release(); }
     }
