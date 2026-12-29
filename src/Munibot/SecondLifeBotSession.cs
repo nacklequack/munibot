@@ -254,7 +254,7 @@ public sealed partial class SecondLifeBotSession(
             EventHandler<GroupMembersReplyEventArgs>? handler = null;
             handler = (_, e) =>
             {
-                if (e.RequestID == requestId)
+                if (requestId != UUID.Zero && e.RequestID == requestId && e.GroupID == groupId)
                 {
                     tcs.TrySetResult(e);
                 }
@@ -401,6 +401,23 @@ public sealed partial class SecondLifeBotSession(
         await _groupOperationLock.WaitAsync(cancellationToken);
         try
         {
+            return await EjectUnderLockAsync(groupId, avatarId, cancellationToken);
+        }
+        finally
+        {
+            _groupOperationLock.Release();
+        }
+    }
+
+    internal GuardedGroupEjection GuardedEjection => new(
+        _groupOperationLock, _timeProvider, () => _client.Network.Connected ? _client.Self.AgentID : UUID.Zero,
+        GetGroupRosterAsync, GetGroupRolesByIdAsync, GetGroupRoleMembersAsync, EjectUnderLockAsync);
+
+    private async Task<GroupOperationResultDto> EjectUnderLockAsync(
+        UUID groupId, UUID avatarId, CancellationToken cancellationToken)
+    {
+        try
+        {
             var timeout = TimeSpan.FromSeconds(config.Api.GroupOperationTimeoutSeconds);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(timeout);
@@ -420,6 +437,7 @@ public sealed partial class SecondLifeBotSession(
             try
             {
                 _client.Groups.GroupMemberEjected += handler;
+                cancellationToken.ThrowIfCancellationRequested();
                 _client.Groups.EjectUser(groupId, avatarId);
 
                 await using var _ = timeoutCts.Token.Register(() =>
@@ -448,10 +466,6 @@ public sealed partial class SecondLifeBotSession(
         {
             throw new TimeoutException(
                 $"Timed out waiting for Second Life group eject after {config.Api.GroupOperationTimeoutSeconds} seconds.");
-        }
-        finally
-        {
-            _groupOperationLock.Release();
         }
     }
 
@@ -660,7 +674,7 @@ public sealed partial class SecondLifeBotSession(
         EventHandler<GroupRolesDataReplyEventArgs>? handler = null;
         handler = (_, e) =>
         {
-            if (e.RequestID == requestId)
+            if (requestId != UUID.Zero && e.RequestID == requestId && e.GroupID == groupId)
             {
                 tcs.TrySetResult(e);
             }
@@ -702,7 +716,7 @@ public sealed partial class SecondLifeBotSession(
         EventHandler<GroupRolesMembersReplyEventArgs>? handler = null;
         handler = (_, e) =>
         {
-            if (e.RequestID == requestId)
+            if (requestId != UUID.Zero && e.RequestID == requestId && e.GroupID == groupId)
             {
                 tcs.TrySetResult(e);
             }

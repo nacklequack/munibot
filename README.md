@@ -245,11 +245,36 @@ GET    /api/groups/<group-uuid>/bans
 POST   /api/groups/<group-uuid>/bans/<avatar-uuid>:remove
 POST   /api/groups/<group-uuid>/invites
 POST   /api/groups/<group-uuid>/members/<avatar-uuid>:eject
+POST   /api/groups/<group-uuid>/members/<avatar-uuid>:eject-if-everyone-only
 GET    /api/groups/<group-uuid>/members/<avatar-uuid>/roles
 GET    /api/groups/<group-uuid>/roles
 POST   /api/groups/<group-uuid>/roles/<role-uuid>/members/<avatar-uuid>
 DELETE /api/groups/<group-uuid>/roles/<role-uuid>/members/<avatar-uuid>
 ```
+
+### Remove an Everyone-only member
+
+Use `:eject-if-everyone-only` for automatic lease departures. Supply the expected
+`botId` and a UTC `expiresAt` at most 30 seconds ahead in the JSON body. The
+token needs all three scopes `sl.roster.read`, `sl.group.roles.read` and
+`sl.group.eject.everyone-only`. The last scope grants only the guarded operation.
+Keep unrestricted ejection and role writes off the rental credential.
+
+The default is a read-only check. An `eligible` result confirms the role checks
+passed on that request only. To request removal, include `"execute": true`.
+The bot always runs the checks again.
+
+The bot holds its group operation lock across fresh roster, role and assignment
+reads and the removal. The avatar must have a confirmed assignment to the zero-ID
+Everyone role alone. The group, role IDs, membership counts and powers must agree.
+Missing default-role rows, extra roles, owner status or conflicting data keep
+membership intact. No role is removed. Changes from other Second Life clients
+cannot be locked by the bot.
+
+The response identifies the group and avatar. Only `removed` confirms absence on
+a second roster read. `not-member`, `protected` and `unverified` send no ejection.
+Treat `unconfirmed`, errors and timeouts as requiring review. Check the roster
+before any new request. Never retry through the unrestricted command.
 
 Resolve or search avatars:
 

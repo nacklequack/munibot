@@ -29,6 +29,7 @@ try
     builder.Services.AddSingleton(botConfig);
     builder.Services.AddSingleton(TimeProvider.System);
     builder.Services.AddSingleton<SecondLifeBotSession>();
+    builder.Services.AddSingleton(services => services.GetRequiredService<SecondLifeBotSession>().GuardedEjection);
     builder.Services.AddSingleton<IMunibotSessionLifecycle>(services => services.GetRequiredService<SecondLifeBotSession>());
     builder.Services.AddSingleton<IArtifactRelayService>(services => services.GetRequiredService<SecondLifeBotSession>());
     builder.Services.AddSingleton<IActiveGroupService>(services => services.GetRequiredService<SecondLifeBotSession>().ActiveGroupService);
@@ -51,6 +52,7 @@ try
     app.MapTaskInventoryEndpoints();
     app.MapArtifactRelayEndpoints();
     app.MapActiveGroupEndpoints();
+    app.MapGuardedGroupEjection();
 
     app.MapTrafficEndpoints();
     app.MapTextureDeliveryEndpoints();
