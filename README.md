@@ -266,11 +266,27 @@ passed on that request only. To request removal, include `"execute": true`.
 The bot always runs the checks again.
 
 The bot holds its group operation lock across fresh roster, role and assignment
-reads and the removal. The avatar must have a confirmed assignment to the zero-ID
-Everyone role alone. The group, role IDs, membership counts and powers must agree.
-Missing default-role rows, extra roles, owner status or conflicting data keep
-membership intact. No role is removed. Changes from other Second Life clients
-cannot be locked by the bot.
+reads and the removal. Changes from other Second Life clients are outside that
+lock. Owners and members with any other role stay in the group, including a
+builder wearing a tenant title with exactly the same permissions as a tenant.
+
+The guard requires a complete [GroupMemberData](https://wiki.secondlife.com/wiki/GroupMemberData)
+response for the connected agent and group. Munibot reads default and individual
+powers as unsigned 64-bit hexadecimal values before the SDK can convert them to
+decimal. Both masks must match the zero-ID Everyone role.
+
+- With explicit Everyone assignments, the count and rows must cover the whole roster.
+- [Every group member belongs to Everyone](https://wiki.secondlife.com/wiki/Group).
+  When the grid supplies zero Everyone members and no Everyone rows, the guard
+  requires a complete roster, at least one owner and a non-default assignment for
+  each owner. The roles endpoint displays the verified roster count for Everyone.
+- In both cases, all other roles must have exactly their reported number of
+  distinct assignees. Missing, mixed, duplicate or unresolved evidence blocks
+  removal. The display roles endpoint and UDP roster fallback cannot authorize it.
+
+Before enabling removal, preview a known Everyone-only tenant and a builder
+wearing the same title with `"execute": false`. Expect `eligible` and `protected`
+respectively. Confirm that membership is unchanged.
 
 The response identifies the group and avatar. Only `removed` confirms absence on
 a second roster read. `not-member`, `protected` and `unverified` send no ejection.

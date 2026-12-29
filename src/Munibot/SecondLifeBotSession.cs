@@ -232,6 +232,43 @@ public sealed partial class SecondLifeBotSession(
             () => simulator.AgentMovementComplete && ReferenceEquals(_client.Network.CurrentSim, simulator),
             TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(100), token);
 
+    private async Task<GroupMemberData> GetGroupMemberDataAsync(UUID group, CancellationToken ct)
+    {
+        await _groupRosterLock.WaitAsync(ct);
+        try
+        {
+            EnsureOnline();
+            var simulator = _client.Network.CurrentSim;
+            var uri = simulator?.Caps?.CapabilityURI("GroupMemberData")
+                ?? throw new InvalidOperationException("Group member capability unavailable.");
+            var agent = _client.Self.AgentID;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(config.Api.GroupRosterTimeoutSeconds));
+            var request = UUID.Random();
+            var started = DateTimeOffset.UtcNow;
+            var body = new OSDMap { ["group_id"] = OSD.FromUUID(group) };
+            var result = await _client.HttpCapsClient.PostAsync(uri, OSDFormat.Xml, body, timeout.Token);
+            using var response = result.response;
+            if (response is not { IsSuccessStatusCode: true } || result.data is not { Length: > 0 } ||
+                !_client.Network.Connected || !ReferenceEquals(simulator, _client.Network.CurrentSim) ||
+                agent != _client.Self.AgentID)
+                throw new InvalidOperationException("Cannot verify Second Life group member data.");
+            var snapshot = GroupMemberData.Read(result.data, group, agent, request, started);
+            logger.LogDebug("Fetched group roster for {GroupUuid}: requestId={RequestId} members={MemberCount}",
+                group, request, snapshot.Roster.MemberCount);
+            return snapshot;
+        }
+        catch (HttpRequestException)
+        {
+            throw new InvalidOperationException("Could not fetch Second Life group member data.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("Timed out waiting for Second Life group member data.");
+        }
+        finally { _groupRosterLock.Release(); }
+    }
+
     public async Task<GroupRosterDto> GetGroupRosterAsync(string groupUuid, CancellationToken cancellationToken)
     {
         var groupId = GroupRequestValidator.NormalizeGroupId(groupUuid);
@@ -240,6 +277,11 @@ public sealed partial class SecondLifeBotSession(
         {
             throw new InvalidOperationException("Munibot is not logged in.");
         }
+
+        // Retain the SDK's UDP fallback for display on grids without the capability.
+        // Guarded removal always requires the original capability response.
+        if (_client.Network.CurrentSim?.Caps?.CapabilityURI("GroupMemberData") != null)
+            return (await GetGroupMemberDataAsync(groupId, cancellationToken)).Roster;
 
         await _groupRosterLock.WaitAsync(cancellationToken);
         try
@@ -411,7 +453,7 @@ public sealed partial class SecondLifeBotSession(
 
     internal GuardedGroupEjection GuardedEjection => new(
         _groupOperationLock, _timeProvider, () => _client.Network.Connected ? _client.Self.AgentID : UUID.Zero,
-        GetGroupRosterAsync, GetGroupRolesByIdAsync, GetGroupRoleMembersAsync, EjectUnderLockAsync);
+        GetGroupMemberDataAsync, GetGroupRolesByIdAsync, GetGroupRoleMembersAsync, EjectUnderLockAsync);
 
     private async Task<GroupOperationResultDto> EjectUnderLockAsync(
         UUID groupId, UUID avatarId, CancellationToken cancellationToken)
@@ -532,6 +574,13 @@ public sealed partial class SecondLifeBotSession(
 
         var requestedAt = DateTimeOffset.UtcNow;
         var roles = await GetGroupRolesByIdAsync(groupId, cancellationToken);
+        // The viewer counts Everyone from the roster. Keep raw definitions
+        // untouched for the separate guarded assignment check.
+        GroupMemberData? roster = null;
+        if (roles.TryGetValue(UUID.Zero, out var everyone) && everyone.Members == 0 &&
+            _client.Network.CurrentSim?.Caps?.CapabilityURI("GroupMemberData") != null)
+            roster = await GetGroupMemberDataAsync(groupId, cancellationToken);
+
         var roleDtos = roles.Values
             .OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(role => role.ID.ToString(), StringComparer.OrdinalIgnoreCase)
@@ -541,7 +590,7 @@ public sealed partial class SecondLifeBotSession(
                 role.Title ?? string.Empty,
                 string.IsNullOrWhiteSpace(role.Description) ? null : role.Description,
                 role.Powers.ToString(),
-                checked((int)role.Members)))
+                roster?.MemberCountFor(role) ?? checked((int)role.Members)))
             .ToList();
 
         return new GroupRolesDto(
