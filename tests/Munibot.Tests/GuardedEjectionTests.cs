@@ -172,7 +172,7 @@ public sealed class GuardedEjectionTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Route_requires_an_authenticated_token_with_all_scopes(bool configured)
+    public async Task Preview_requires_both_reads_and_only_execution_needs_the_guarded_write_scope(bool configured)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -183,6 +183,9 @@ public sealed class GuardedEjectionTests : IDisposable
             Tokens = !configured ? [] :
             [
                 new() { Id = "read", Value = "read", Scopes = [AuthScopes.GroupRolesRead, AuthScopes.RosterRead] },
+                new() { Id = "roster", Value = "roster", Scopes = [AuthScopes.RosterRead] },
+                new() { Id = "roles", Value = "roles", Scopes = [AuthScopes.GroupRolesRead] },
+                new() { Id = "legacy", Value = "legacy", Scopes = [AuthScopes.GroupEject, AuthScopes.GroupRolesRead, AuthScopes.RosterRead] },
                 new() { Id = "write", Value = "write", Scopes = [AuthScopes.GroupEjectEveryoneOnly] },
                 new() { Id = "ok", Value = "ok", Scopes = [AuthScopes.GroupEjectEveryoneOnly, AuthScopes.GroupRolesRead, AuthScopes.RosterRead] }
             ]
@@ -194,10 +197,17 @@ public sealed class GuardedEjectionTests : IDisposable
         using var client = new HttpClient { BaseAddress = new Uri(address) };
         var path = $"/api/groups/{group}/members/{avatar}:eject-if-everyone-only";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, Request)).StatusCode);
+        var check = Request with { Execute = false };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, check)).StatusCode);
         if (!configured) { Assert.Empty(calls); return; }
-        foreach (var token in new[] { "read", "write" })
+        foreach (var token in new[] { "read", "legacy", "write", "roles", "roster" })
         {
             client.DefaultRequestHeaders.Add("X-Munibot-Token", token);
+            var result = await client.PostAsJsonAsync(path, check);
+            if (token is "read" or "legacy")
+                Assert.Equal("eligible", (await result.Content.ReadFromJsonAsync<GuardedEjectionResult>())!.Outcome);
+            else
+                Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, Request)).StatusCode);
             client.DefaultRequestHeaders.Remove("X-Munibot-Token");
         }
