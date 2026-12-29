@@ -253,7 +253,8 @@ public sealed partial class SecondLifeBotSession(
                 !_client.Network.Connected || !ReferenceEquals(simulator, _client.Network.CurrentSim) ||
                 agent != _client.Self.AgentID)
                 throw new InvalidOperationException("Cannot verify Second Life group member data.");
-            var snapshot = GroupMemberData.Read(result.data, group, agent, request, started);
+            var snapshot = GroupMemberData.Read(result.data, group, agent, request, started,
+                step => logger.LogWarning("GroupMemberData validation failed at {Step}", step));
             logger.LogDebug("Fetched group roster for {GroupUuid}: requestId={RequestId} members={MemberCount}",
                 group, request, snapshot.Roster.MemberCount);
             return snapshot;

@@ -17,38 +17,63 @@ internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers Defaul
         return Roster.MemberCount;
     }
 
-    internal static GroupMemberData Read(byte[] data, UUID group, UUID agent, UUID request, DateTimeOffset started)
+    internal static GroupMemberData Read(byte[] data, UUID group, UUID agent, UUID request, DateTimeOffset started,
+        Action<string>? rejected = null)
     {
+        var step = "xml";
         try
         {
             using var stream = new MemoryStream(data, writable: false);
+            // LibreMetaverse recognizes the LLSD XML preamble, which is not a
+            // valid XML processing instruction. Only consume this exact framing.
+            ReadOnlySpan<byte> header = "<? llsd/xml ?>"u8;
+            if (data.AsSpan().StartsWith(header)) stream.Position = header.Length;
             using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
             var root = XDocument.Load(reader).Root ?? throw Invalid();
+            step = "envelope";
             if (root.Name != "llsd") throw Invalid();
             var body = Map(root.Elements().Single());
-            if (group == UUID.Zero || agent == UUID.Zero || Id(body["group_id"]) != group || Id(body["agent_id"]) != agent)
-                throw Invalid();
+            step = "group-id";
+            var groupId = Id(body["group_id"]);
+            step = "group-mismatch";
+            if (group == UUID.Zero || groupId != group) throw Invalid();
+            step = "agent-id";
+            var agentId = Id(body["agent_id"]);
+            step = "agent-mismatch";
+            if (agent == UUID.Zero || agentId != agent) throw Invalid();
 
-            var defaults = Map(body["defaults"]);
-            var powers = Powers(defaults["default_powers"]);
+            step = "default-powers";
+            var powers = Powers(Map(body["defaults"])["default_powers"]);
+            step = "member-count";
             var count = Integer(body["member_count"]);
+            step = "members";
             var rows = Map(body["members"]);
-            if (count != rows.Count || body["titles"].Name != "array") throw Invalid();
+            step = "count-mismatch";
+            if (count != rows.Count) throw Invalid();
+            step = "titles";
+            if (body["titles"].Name != "array") throw Invalid();
             var titles = body["titles"].Elements().Select(x => Scalar(x, "string")).ToArray();
             var members = new List<GroupMemberDto>(count);
             var ids = new HashSet<UUID>();
             foreach (var (key, row) in rows)
             {
+                step = "member-id";
                 if (!Guid.TryParseExact(key, "D", out var id) || id == Guid.Empty || !ids.Add(new UUID(id)))
                     throw Invalid();
+                step = "member-fields";
                 var fields = Map(row);
+                step = "title-index";
                 var title = fields.TryGetValue("title", out var index) ? Integer(index) : 0;
                 if (title < 0 || title >= titles.Length) throw Invalid();
+                step = "member-powers";
                 var memberPowers = fields.TryGetValue("powers", out var value) ? Powers(value) : powers;
-                members.Add(new GroupMemberDto(id.ToString("D"), titles[title],
-                    fields.TryGetValue("last_login", out var login) ? Scalar(login, "string") : "",
-                    fields.TryGetValue("owner", out var owner) && Owner(owner),
-                    fields.TryGetValue("donated_square_meters", out var contribution) ? Integer(contribution) : 0,
+                step = "owner";
+                var isOwner = fields.TryGetValue("owner", out var owner) && Owner(owner);
+                step = "last-login";
+                var lastLogin = fields.TryGetValue("last_login", out var login) ? Scalar(login, "string") : "";
+                step = "contribution";
+                var donated = fields.TryGetValue("donated_square_meters", out var contribution) ? Integer(contribution) : 0;
+                members.Add(new GroupMemberDto(id.ToString("D"), titles[title], lastLogin, isOwner, donated,
                     memberPowers.ToString()));
             }
 
@@ -58,7 +83,8 @@ internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers Defaul
         }
         catch (Exception ex) when (ex is XmlException or InvalidOperationException or KeyNotFoundException)
         {
-            // Never expose capability URLs, member data or parser excerpts.
+            // Only constant field categories may leave the parser.
+            rejected?.Invoke(ex is KeyNotFoundException ? $"missing-{step}" : step);
             throw Invalid();
         }
     }
@@ -101,8 +127,8 @@ internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers Defaul
         if (field.HasElements || field.Name.Namespace != XNamespace.None) throw Invalid();
         return (field.Name.LocalName, field.Value) switch
         {
-            ("string", "Y") or ("boolean", "true" or "1") => true,
-            ("string", "N") or ("boolean", "false" or "0" or "") => false,
+            ("string", "Y") or ("boolean" or "bool", "true" or "True" or "1") => true,
+            ("string", "N") or ("boolean" or "bool", "false" or "False" or "0" or "") => false,
             _ => throw Invalid()
         };
     }

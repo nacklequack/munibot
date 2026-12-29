@@ -32,6 +32,33 @@ public sealed class GroupMemberDataTests
         group, agent, UUID.Random(), DateTimeOffset.UtcNow);
 
     [Fact]
+    public void Framed_LLSD_and_the_grid_boolean_alias_preserve_owner_protection()
+    {
+        var framed = "<? llsd/xml ?>\n" + Response("<key>owner</key><bool>True</bool>");
+        Assert.All(Read(framed).Roster.Members, m => Assert.True(m.IsOwner));
+        Assert.Throws<InvalidOperationException>(() => Read("<? llsd/binary ?>\n" + Response()));
+    }
+
+    [Fact]
+    public void Diagnostics_identify_the_failed_check_without_emitting_wire_values()
+    {
+        var steps = new List<string>();
+        foreach (var xml in new[]
+        {
+            Response().Replace("agent_id", "omitted"),
+            Response().Replace(group.ToString(), UUID.Random().ToString()),
+            Response("<key>owner</key><string>private</string>"),
+            Response(powers: "secret")
+        })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => GroupMemberData.Read(
+                Encoding.UTF8.GetBytes(xml), group, agent, UUID.Random(), DateTimeOffset.UtcNow, steps.Add));
+            Assert.Equal("Invalid Second Life group member data.", error.Message);
+        }
+        Assert.Equal(["missing-agent-id", "group-mismatch", "owner", "default-powers"], steps);
+    }
+
+    [Fact]
     public void Decimal_looking_default_stays_hex_and_the_role_view_counts_the_complete_roster()
     {
         var snapshot = Read(Response());
