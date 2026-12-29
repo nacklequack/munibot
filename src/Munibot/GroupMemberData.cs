@@ -7,8 +7,19 @@ namespace Munibot;
 
 // GroupMemberData carries hexadecimal strings. LibreMetaverse 2.6.7 converts
 // these as decimal before raising GroupMembersReply, losing the original bits.
-internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers DefaultPowers)
+internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers DefaultPowers, int ReportedCount)
 {
+    internal bool CountMatches => ReportedCount == Roster.MemberCount && Roster.MemberCount == Roster.Members.Count;
+
+    // Only the ordinary roster view may use a repeated set of member IDs.
+    // Never replace the server's count in evidence consumed by the guard.
+    internal bool ConfirmsRows(GroupMemberData first) =>
+        Roster.GroupId == first.Roster.GroupId && Roster.RequestId != first.Roster.RequestId &&
+        Roster.RequestedAt >= first.Roster.CompletedAt && Roster.MemberCount > 0 &&
+        DefaultPowers == first.DefaultPowers &&
+        Roster.Members.Select(m => (m.AvatarId, m.IsOwner, m.Powers))
+            .SequenceEqual(first.Roster.Members.Select(m => (m.AvatarId, m.IsOwner, m.Powers)));
+
     internal int MemberCountFor(GroupRole role)
     {
         if (role.ID != UUID.Zero || role.Members != 0) return checked((int)role.Members);
@@ -48,12 +59,10 @@ internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers Defaul
             var count = Integer(body["member_count"]);
             step = "members";
             var rows = Map(body["members"]);
-            step = "count-mismatch";
-            if (count != rows.Count) throw Invalid();
             step = "titles";
             if (body["titles"].Name != "array") throw Invalid();
             var titles = body["titles"].Elements().Select(x => Scalar(x, "string")).ToArray();
-            var members = new List<GroupMemberDto>(count);
+            var members = new List<GroupMemberDto>(rows.Count);
             var ids = new HashSet<UUID>();
             foreach (var (key, row) in rows)
             {
@@ -78,8 +87,8 @@ internal sealed record GroupMemberData(GroupRosterDto Roster, GroupPowers Defaul
             }
 
             members.Sort((a, b) => string.CompareOrdinal(a.AvatarId, b.AvatarId));
-            return new(new GroupRosterDto(group.ToString(), request.ToString(), count, started,
-                DateTimeOffset.UtcNow, members), powers);
+            return new(new GroupRosterDto(group.ToString(), request.ToString(), rows.Count, started,
+                DateTimeOffset.UtcNow, members), powers, count);
         }
         catch (Exception ex) when (ex is XmlException or InvalidOperationException or KeyNotFoundException)
         {

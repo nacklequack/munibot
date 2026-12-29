@@ -270,6 +270,45 @@ public sealed partial class SecondLifeBotSession(
         finally { _groupRosterLock.Release(); }
     }
 
+    private async Task<GroupMemberData> ReadRosterViewAsync(UUID group, CancellationToken ct)
+    {
+        var first = await GetGroupMemberDataAsync(group, ct);
+        if (first.CountMatches) return first;
+
+        // Preserve the SDK roster view only when a second, separately
+        // authenticated read agrees on all identities, ownership and powers.
+        var next = await GetGroupMemberDataAsync(group, ct);
+        if (!next.ConfirmsRows(first))
+            throw new InvalidOperationException("Inconsistent Second Life group member data.");
+        return next;
+    }
+
+    private async Task CompareGroupCountsAsync(UUID group, GroupMemberData data, CancellationToken ct)
+    {
+        // A profile reply has no request ID. Use its count for diagnostics
+        // only, never to certify a roster or authorize a removal.
+        var result = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Handle(object? sender, GroupProfileEventArgs e)
+        {
+            if (e.Group.ID == group) result.TrySetResult(e.Group.GroupMembershipCount);
+        }
+
+        _client.Groups.GroupProfile += Handle;
+        try
+        {
+            _client.Groups.RequestGroupProfile(group);
+            var profile = await result.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            logger.LogWarning("Group counts differ: reported={Reported} rows={Rows} profile={Profile}",
+                data.ReportedCount, data.Roster.MemberCount, profile);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogWarning("Group counts differ: reported={Reported} rows={Rows} profile=unavailable",
+                data.ReportedCount, data.Roster.MemberCount);
+        }
+        finally { _client.Groups.GroupProfile -= Handle; }
+    }
+
     public async Task<GroupRosterDto> GetGroupRosterAsync(string groupUuid, CancellationToken cancellationToken)
     {
         var groupId = GroupRequestValidator.NormalizeGroupId(groupUuid);
@@ -282,7 +321,7 @@ public sealed partial class SecondLifeBotSession(
         // Retain the SDK's UDP fallback for display on grids without the capability.
         // Guarded removal always requires the original capability response.
         if (_client.Network.CurrentSim?.Caps?.CapabilityURI("GroupMemberData") != null)
-            return (await GetGroupMemberDataAsync(groupId, cancellationToken)).Roster;
+            return (await ReadRosterViewAsync(groupId, cancellationToken)).Roster;
 
         await _groupRosterLock.WaitAsync(cancellationToken);
         try
@@ -580,7 +619,10 @@ public sealed partial class SecondLifeBotSession(
         GroupMemberData? roster = null;
         if (roles.TryGetValue(UUID.Zero, out var everyone) && everyone.Members == 0 &&
             _client.Network.CurrentSim?.Caps?.CapabilityURI("GroupMemberData") != null)
-            roster = await GetGroupMemberDataAsync(groupId, cancellationToken);
+        {
+            roster = await ReadRosterViewAsync(groupId, cancellationToken);
+            if (!roster.CountMatches) await CompareGroupCountsAsync(groupId, roster, cancellationToken);
+        }
 
         var roleDtos = roles.Values
             .OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
