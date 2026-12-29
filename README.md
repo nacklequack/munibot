@@ -256,8 +256,9 @@ DELETE /api/groups/<group-uuid>/roles/<role-uuid>/members/<avatar-uuid>
 
 Use `:eject-if-everyone-only` for automatic lease departures. Supply the expected
 `botId` and a UTC `expiresAt` at most 30 seconds ahead in the JSON body. The
-token needs all three scopes `sl.roster.read`, `sl.group.roles.read` and
-`sl.group.eject.everyone-only`. The last scope grants only the guarded operation.
+preview requires both `sl.roster.read` and `sl.group.roles.read`. Execution
+also requires `sl.group.eject.everyone-only`. The existing `sl.group.eject`
+scope cannot substitute for the guarded permission.
 Keep unrestricted ejection and role writes off the rental credential.
 
 The default is a read-only check. An `eligible` result confirms the role checks

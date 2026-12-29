@@ -11,9 +11,13 @@ internal static class GuardedEjectionEndpoints
     {
         app.MapPost("/api/groups/{groupUuid}/members/{avatarUuid}:eject-if-everyone-only", async (
             string groupUuid, string avatarUuid, GuardedEjectionRequest request,
-            GuardedGroupEjection service, BotConfig config, CancellationToken ct) =>
+            GuardedGroupEjection service, BotConfig config, HttpContext context, CancellationToken ct) =>
         {
-            if (!config.Tokens.Any(t => !string.IsNullOrWhiteSpace(t.Value))) return Results.Unauthorized();
+            if (!config.Tokens.Any(t => !string.IsNullOrWhiteSpace(t.Value)) ||
+                context.Items[MunibotAuthentication.TokenItemKey] is not MunibotTokenPrincipal principal)
+                return Results.Unauthorized();
+            if (request.Execute && !MunibotAuthentication.HasScope(principal, AuthScopes.GroupEjectEveryoneOnly))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             try
             {
                 var group = GroupRequestValidator.NormalizeGroupId(groupUuid);
@@ -26,7 +30,6 @@ internal static class GuardedEjectionEndpoints
             catch (TimeoutException) { return Results.StatusCode(504); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Results.StatusCode(504); }
         })
-        .RequireMunibotScope(AuthScopes.GroupEjectEveryoneOnly)
         .RequireMunibotScope(AuthScopes.GroupRolesRead)
         .RequireMunibotScope(AuthScopes.RosterRead);
     }
