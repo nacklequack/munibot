@@ -175,6 +175,7 @@ public sealed class GroupMemberDataTests
         List<KeyValuePair<UUID, UUID>> pairs = [new(owners, agent), new(builders, builder)];
         using var gate = new SemaphoreSlim(1, 1);
         var guard = new GuardedGroupEjection(gate, TimeProvider.System, () => agent,
+            new GroupEjectionPolicy([new() { GroupId = group.ToString(), ProtectedAvatarIds = [agent.ToString()] }]),
             (_, _) => Task.FromResult(Read(OSDParser.SerializeLLSDXmlString(data))),
             (_, _) => Task.FromResult(roles),
             (_, _) => Task.FromResult<IReadOnlyList<KeyValuePair<UUID, UUID>>>(pairs),

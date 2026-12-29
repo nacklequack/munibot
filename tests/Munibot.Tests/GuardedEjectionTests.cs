@@ -35,7 +35,8 @@ public sealed class GuardedEjectionTests : IDisposable
             [builder] = new() { ID = builder, GroupID = group, Name = "Builder", Members = 1 }
         };
         pairs = [new(UUID.Zero, avatar), new(UUID.Zero, bot), new(builder, bot)];
-        service = new(gate, TimeProvider.System, () => agent, Roster,
+        service = new(gate, TimeProvider.System, () => agent,
+            new GroupEjectionPolicy([new() { GroupId = group.ToString(), ProtectedAvatarIds = [bot.ToString()] }]), Roster,
             (id, _) =>
             {
                 Assert.Equal(group, id);
@@ -286,6 +287,7 @@ public sealed class GuardedEjectionTests : IDisposable
         });
         await using var app = builder.Build();
         app.MapGuardedGroupEjection();
+        app.MapRentalGroupPreview();
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var client = new HttpClient { BaseAddress = new Uri(address) };
@@ -293,10 +295,23 @@ public sealed class GuardedEjectionTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, Request)).StatusCode);
         var check = Request with { Execute = false };
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path, check)).StatusCode);
+        var reviewPath = $"/api/groups/{group}/rental-preview";
+        var review = new RentalReviewRequest(Request.BotId, Request.ExpiresAt,
+            new(Guid.Parse(group.ToString()), DateTimeOffset.UtcNow, []));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(reviewPath, review)).StatusCode);
         if (!configured) { Assert.Empty(calls); return; }
         foreach (var token in new[] { "read", "legacy", "write", "roles", "roster" })
         {
             client.DefaultRequestHeaders.Add("X-Munibot-Token", token);
+            var reviewResult = await client.PostAsJsonAsync(reviewPath, review);
+            if (token is "read" or "legacy")
+            {
+                Assert.Equal(HttpStatusCode.OK, reviewResult.StatusCode);
+                Assert.True(reviewResult.Headers.CacheControl?.NoStore);
+                var members = (await reviewResult.Content.ReadFromJsonAsync<RentalReviewResult>())!.Members;
+                Assert.Equal("review", members.Single(m => m.AvatarId == avatar.ToString()).Outcome);
+            }
+            else Assert.Equal(HttpStatusCode.Forbidden, reviewResult.StatusCode);
             var result = await client.PostAsJsonAsync(path, check);
             if (token is "read" or "legacy")
                 Assert.Equal("eligible", (await result.Content.ReadFromJsonAsync<GuardedEjectionResult>())!.Outcome);
@@ -308,7 +323,13 @@ public sealed class GuardedEjectionTests : IDisposable
         Assert.Empty(calls);
         client.DefaultRequestHeaders.Add("X-Munibot-Token", "ok");
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path.Replace(avatar.ToString(), UUID.Zero.ToString()), Request)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(reviewPath, Request)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(reviewPath,
+            review with { Rentals = review.Rentals! with { GroupId = Guid.NewGuid() } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(reviewPath,
+            review with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) })).StatusCode);
         timeout = true;
+        Assert.Equal(HttpStatusCode.GatewayTimeout, (await client.PostAsJsonAsync(reviewPath, review)).StatusCode);
         Assert.Equal(HttpStatusCode.GatewayTimeout, (await client.PostAsJsonAsync(path, Request)).StatusCode);
         Assert.Empty(calls);
         timeout = false;

@@ -13,6 +13,8 @@ public sealed class BotConfig
     public BotLslCommandsConfig LslCommands { get; init; } = new();
     public BotAccountHistoryConfig AccountHistory { get; init; } = new();
     public BotMunibaseConfig Munibase { get; init; } = new();
+    public List<GroupProtectionConfig> GroupEjectionProtection { get; init; } = [];
+    internal GroupEjectionPolicy EjectionPolicy { get; private set; } = new([]);
     public List<BotApiTokenConfig> Tokens { get; init; } = [];
 
     public static BotConfig Load(string path)
@@ -26,6 +28,7 @@ public sealed class BotConfig
 
         var deserializer = new DeserializerBuilder()
             .WithNamingConvention(UnderscoredNamingConvention.Instance)
+            .WithDuplicateKeyChecking()
             .IgnoreUnmatchedProperties()
             .Build();
 
@@ -39,6 +42,7 @@ public sealed class BotConfig
 
     private void Validate(string path)
     {
+        EjectionPolicy = new GroupEjectionPolicy(GroupEjectionProtection);
         var missing = new List<string>();
 
         if (string.IsNullOrWhiteSpace(Login.FirstName))

@@ -37,8 +37,8 @@ internal static class GuardedEjectionEndpoints
 
 // The display-oriented member roles endpoint can omit unrecognized IDs. Use the
 // original roster, role definitions and assignments while holding the group write lock.
-internal sealed class GuardedGroupEjection(
-    SemaphoreSlim operations, TimeProvider clock, Func<UUID> agent,
+internal sealed partial class GuardedGroupEjection(
+    SemaphoreSlim operations, TimeProvider clock, Func<UUID> agent, GroupEjectionPolicy policy,
     Func<UUID, CancellationToken, Task<GroupMemberData>> roster,
     Func<UUID, CancellationToken, Task<IReadOnlyDictionary<UUID, GroupRole>>> roles,
     Func<UUID, CancellationToken, Task<IReadOnlyList<KeyValuePair<UUID, UUID>>>> assignments,
@@ -57,6 +57,8 @@ internal sealed class GuardedGroupEjection(
         try
         {
             if (agent() != bot) return "unverified";
+            if (policy.Protects(group, avatar)) return "protected";
+            if (request.Execute && !policy.Configured(group)) return "unverified";
             var started = clock.GetUtcNow();
             var snapshot = await roster(group, ct);
             var members = snapshot.Roster;
@@ -67,9 +69,9 @@ internal sealed class GuardedGroupEjection(
             var definitions = await roles(group, ct);
             if (!definitions.TryGetValue(UUID.Zero, out var everyone)) return "unverified";
             var pairs = await assignments(group, ct);
-            var decision = CheckRoles(group, avatar, members, definitions, pairs);
-            if (decision != null) return decision;
-            if (!snapshot.CountMatches || snapshot.DefaultPowers != everyone.Powers ||
+            var evidence = CheckRoles(group, members, definitions, pairs);
+            if (evidence.Additional.Contains(avatar)) return "protected";
+            if (!evidence.Complete || !snapshot.CountMatches || snapshot.DefaultPowers != everyone.Powers ||
                 member.Powers != everyone.Powers.ToString()) return "unverified";
 
             if (clock.GetUtcNow() >= request.ExpiresAt || agent() != bot) return "unverified";
@@ -96,11 +98,15 @@ internal sealed class GuardedGroupEjection(
         snapshot.Members.All(m => UUID.TryParse(m.AvatarId, out var id) && id != UUID.Zero) &&
         snapshot.Members.Select(m => UUID.Parse(m.AvatarId)).Distinct().Count() == snapshot.MemberCount;
 
-    private static string? CheckRoles(UUID group, UUID avatar, GroupRosterDto roster,
+    private sealed record RoleEvidence(bool Complete, HashSet<UUID> Additional);
+
+    private static RoleEvidence CheckRoles(UUID group, GroupRosterDto roster,
         IReadOnlyDictionary<UUID, GroupRole> roles, IReadOnlyList<KeyValuePair<UUID, UUID>> pairs)
     {
+        var additional = new HashSet<UUID>();
+        var incomplete = new RoleEvidence(false, additional);
         if (roles.Count < 2 || !roles.TryGetValue(UUID.Zero, out var everyone) || everyone.Name != "Everyone" ||
-            pairs.Count == 0) return "unverified";
+            pairs.Count == 0) return incomplete;
 
         var members = roster.Members.Select(m => UUID.Parse(m.AvatarId)).ToHashSet();
         var seen = new Dictionary<UUID, HashSet<UUID>>();
@@ -108,7 +114,7 @@ internal sealed class GuardedGroupEjection(
         {
             if (role.ID != id || role.GroupID != group || string.IsNullOrWhiteSpace(role.Name) ||
                 (id != UUID.Zero && role.Name.Trim().Equals("Everyone", StringComparison.OrdinalIgnoreCase)))
-                return "unverified";
+                return incomplete;
             seen.Add(id, []);
         }
 
@@ -116,27 +122,19 @@ internal sealed class GuardedGroupEjection(
         {
             var forward = roles.ContainsKey(a) && members.Contains(b);
             var reverse = roles.ContainsKey(b) && members.Contains(a);
-            if (forward == reverse) return "unverified";
+            if (forward == reverse) return incomplete;
             var (role, member) = forward ? (a, b) : (b, a);
-            if (!seen[role].Add(member)) return "unverified";
-            if (member == avatar && role != UUID.Zero) return "protected";
+            if (!seen[role].Add(member)) return incomplete;
+            if (role != UUID.Zero) additional.Add(member);
         }
 
         foreach (var (id, role) in roles)
-            if (seen[id].Count != role.Members) return "unverified";
+            if (seen[id].Count != role.Members) return incomplete;
 
-        // Explicit default rows must cover the whole roster. Second Life can
-        // instead encode Everyone as implicit (zero count AND no default rows).
-        // Require positive owner assignments alongside the complete custom
-        // role counts before accepting that representation.
-        if (everyone.Members != 0)
-            return everyone.Members == roster.MemberCount && seen[UUID.Zero].Contains(avatar) ? null : "unverified";
-
-        var owners = roster.Members.Where(m => m.IsOwner).Select(m => UUID.Parse(m.AvatarId)).ToHashSet();
-        if (owners.Count == 0) return "unverified";
-        foreach (var (id, assigned) in seen)
-            if (id != UUID.Zero) owners.ExceptWith(assigned);
-        if (owners.Count != 0) return "unverified";
-        return null;
+        // A nonzero Everyone count requires complete explicit assignments.
+        // When Everyone is implicit, every owner needs a positive custom assignment.
+        if (everyone.Members != 0) return new(seen[UUID.Zero].SetEquals(members), additional);
+        var owners = roster.Members.Where(m => m.IsOwner).Select(m => UUID.Parse(m.AvatarId)).ToArray();
+        return new(owners.Length > 0 && owners.All(additional.Contains), additional);
     }
 }
