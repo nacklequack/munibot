@@ -241,6 +241,7 @@ Invoke-RestMethod http://127.0.0.1:5107/api/groups/<group-uuid>/members/<avatar-
 Manage group bans, invites, ejects, and roles:
 
 ```text
+POST   /api/groups/<group-uuid>/rental-preview
 GET    /api/groups/<group-uuid>/bans
 POST   /api/groups/<group-uuid>/bans/<avatar-uuid>:remove
 POST   /api/groups/<group-uuid>/invites
@@ -251,6 +252,48 @@ GET    /api/groups/<group-uuid>/roles
 POST   /api/groups/<group-uuid>/roles/<role-uuid>/members/<avatar-uuid>
 DELETE /api/groups/<group-uuid>/roles/<role-uuid>/members/<avatar-uuid>
 ```
+
+### Review a rental group without removing members
+
+Configure `group_ejection_protection` in the private bot YAML using the example in
+`config.example.yaml`. Keep one nonempty list of distinct avatar UUIDs per group.
+A permanent entry survives loss of a role or lease. The list grants no group
+membership or permissions. Changes take effect on restart. Never commit real IDs.
+
+The bot rejects plain `:eject` for a configured group. Guarded execution requires
+a configured group and always protects listed avatars. Leave temporary teams off
+the permanent list unless someone separately qualifies. Their actual additional
+role protects them only while it is assigned. A shared title has no effect.
+
+Use a private token with `sl.roster.read` and `sl.group.roles.read`. The full
+roster preview takes the expected `botId`, an expiry up to 30 seconds ahead
+and an optional `rentals` snapshot. It rejects an `execute` field. The helper
+supplies the deadline and reads the token from `MUNIBOT_REVIEW_TOKEN`.
+
+```powershell
+$report = ./scripts/preview-rental-group.ps1 -BotUrl $url -BotId $agent -GroupId $group -RentalSnapshotPath $privateFile
+$report.members | Group-Object outcome, reason | Select-Object Count, Name
+```
+
+Supply a private JSON snapshot from the authoritative rental system. Include
+`groupId`, UTC `observedAt` and `activeOrGraceAvatarIds` covering primary tenants
+and subtenants on every active or grace-period lease granting that group.
+An empty array asserts that the source confirmed no holds. If unsure, omit
+the file. Munibot cannot independently verify the caller's lease data.
+
+| Outcome | Meaning |
+| --- | --- |
+| `protected` | Bot, permanent entry, owner or current additional role |
+| `retain` | Included in the supplied rental holds |
+| `unverified` | Missing protection configuration, missing or stale rental data, incomplete role evidence, undercount or conflicting powers |
+| `review` | Everyone-only evidence and no supplied hold. Check object ownership and rental history manually. |
+
+Two fresh reads must agree on member IDs, owner flags, powers and reported
+count. Changed rosters abort the request. A stable overcount remains visible
+in `reportedCount`, `returnedCount` and `countsMatch`. Only this read-only
+report can return `review` despite an overcount. The normal removal guard
+still requires matching totals. Rental snapshots expire after three minutes.
+No result authorizes a write. Keep the report private.
 
 ### Remove an Everyone-only member
 

@@ -11,6 +11,7 @@ public sealed class RequestDiagnosticsMiddleware(
     public async Task InvokeAsync(HttpContext context)
     {
         if (!config.Diagnostics.LogApiCalls || IsProbePath(context.Request.Path) ||
+            RentalGroupPreviewEndpoints.IsPreview(context.Request.Path) ||
             TaskInventoryEndpoints.IsSensitivePath(context.Request.Path) ||
             ArtifactRelayEndpoints.IsSensitivePath(context.Request.Path))
         {

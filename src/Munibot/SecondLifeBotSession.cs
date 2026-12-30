@@ -478,6 +478,8 @@ public sealed partial class SecondLifeBotSession(
     {
         var groupId = GroupRequestValidator.NormalizeGroupId(groupUuid);
         var avatarId = GroupRequestValidator.NormalizeAvatarId(avatarUuid);
+        // Protected groups must never bypass the guarded route.
+        if (config.EjectionPolicy.Configured(groupId)) throw new GroupEjectionDeniedException();
         EnsureOnline();
 
         await _groupOperationLock.WaitAsync(cancellationToken);
@@ -493,7 +495,7 @@ public sealed partial class SecondLifeBotSession(
 
     internal GuardedGroupEjection GuardedEjection => new(
         _groupOperationLock, _timeProvider, () => _client.Network.Connected ? _client.Self.AgentID : UUID.Zero,
-        GetGroupMemberDataAsync, GetGroupRolesByIdAsync, GetGroupRoleMembersAsync, EjectUnderLockAsync);
+        config.EjectionPolicy, GetGroupMemberDataAsync, GetGroupRolesByIdAsync, GetGroupRoleMembersAsync, EjectUnderLockAsync);
 
     private async Task<GroupOperationResultDto> EjectUnderLockAsync(
         UUID groupId, UUID avatarId, CancellationToken cancellationToken)
@@ -520,6 +522,7 @@ public sealed partial class SecondLifeBotSession(
             {
                 _client.Groups.GroupMemberEjected += handler;
                 cancellationToken.ThrowIfCancellationRequested();
+                if (config.EjectionPolicy.Protects(groupId, avatarId)) throw new GroupEjectionDeniedException();
                 _client.Groups.EjectUser(groupId, avatarId);
 
                 await using var _ = timeoutCts.Token.Register(() =>

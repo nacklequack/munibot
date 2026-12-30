@@ -19,7 +19,8 @@ public static class MunibotAuthentication
 
         if (configuredTokens.Count == 0)
         {
-            if (TaskInventoryEndpoints.IsSensitivePath(context.Request.Path) ||
+            if (RentalGroupPreviewEndpoints.IsPreview(context.Request.Path) ||
+                TaskInventoryEndpoints.IsSensitivePath(context.Request.Path) ||
                 ActiveGroupEndpoints.IsActiveGroupPath(context.Request.Path) ||
                 ArtifactRelayEndpoints.IsSensitivePath(context.Request.Path)) return false;
             principal = new MunibotTokenPrincipal(

@@ -53,6 +53,7 @@ try
     app.MapArtifactRelayEndpoints();
     app.MapActiveGroupEndpoints();
     app.MapGuardedGroupEjection();
+    app.MapRentalGroupPreview();
 
     app.MapTrafficEndpoints();
     app.MapTextureDeliveryEndpoints();
@@ -706,6 +707,7 @@ try
         {
             return Results.Ok(await session.EjectGroupMemberAsync(groupUuid, avatarUuid, cancellationToken));
         }
+        catch (GroupEjectionDeniedException) { return Results.StatusCode(StatusCodes.Status403Forbidden); }
         catch (ArgumentException ex)
         {
             return Results.BadRequest(new { error = ex.Message });
