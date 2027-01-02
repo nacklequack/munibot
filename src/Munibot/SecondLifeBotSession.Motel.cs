@@ -5,7 +5,8 @@ namespace Munibot;
 // Only fixed stage names are safe to log. Grid exceptions can include temporary upload URLs.
 internal enum MotelStep
 {
-    Provider, Inventory, Pad, MaterialCapability, GridQuote, MeshUpload, MeshReceipt,
+    ProviderAccess, ProviderTarget, ProviderPermissions, ProviderStock, ProviderScripts,
+    Inventory, Pad, MaterialCapability, GridQuote, MeshUpload, MeshReceipt,
     DisplayUpload, DisplayReceipt, Rez, Materials, Contents, Fixture, Take, Delivery
 }
 
@@ -40,17 +41,26 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
         var position = new Vector3Dto(build.Position[0], build.Position[1], build.Position[2]);
         DoorResult result;
         var returned = false;
-        var stage = MotelStep.Provider;
+        var stage = MotelStep.ProviderAccess;
+        var uploadStarted = false;
+        void Progress(MotelStep step)
+        {
+            stage = step;
+            if (step == MotelStep.MeshUpload) uploadStarted = true;
+        }
         try
         {
+            // The bot may already be at the approved work site. Always aim at and verify the rack itself.
+            var pad = new Vector3(approval.X, approval.Y, approval.Z);
             result = await InTaskInventoryAsync(build.Provider.ToString(), build.Region, position,
                 (target, token) => AssembleAsync((GridTaskInventoryTarget)target, build, package, quote,
-                    new(approval.X, approval.Y, approval.Z), position, step => stage = step, token),
-                ct, suppressSensitiveDiagnostics: true, timeoutOverride: TimeSpan.FromMinutes(8));
+                    pad, position, Progress, token),
+                ct, suppressSensitiveDiagnostics: true, timeoutOverride: TimeSpan.FromMinutes(8), workSite: pad);
         }
         catch
         {
-            logger.LogWarning("Managed motel assembly stopped at {Stage}. Inspect before retrying.", stage);
+            logger.LogWarning("Managed motel assembly stopped at {Stage}. Upload started: {UploadStarted}. Inspect before retrying.",
+                stage, uploadStarted);
             throw;
         }
         finally
@@ -86,14 +96,18 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
         }
         async Task VerifyProvider()
         {
-            progress(MotelStep.Provider);
+            progress(MotelStep.ProviderTarget);
             Check(provider.Target, destination);
+            progress(MotelStep.ProviderPermissions);
             var props = await provider.ReadPropertiesAsync(ct);
-            var items = await provider.ReadInventoryAsync(ct);
             if (provider.Target.ID != new UUID(build.Provider) || props.OwnerID != owner ||
-                (props.Permissions.GroupMask & PermissionMask.Modify) != 0 ||
-                items.Any(i => i.Name.Equals(build.Name, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("Provider ownership, permissions or stock changed.");
+                (props.Permissions.GroupMask & PermissionMask.Modify) != 0)
+                throw new InvalidOperationException("Provider ownership or permissions changed.");
+            progress(MotelStep.ProviderStock);
+            var items = await provider.ReadInventoryAsync(ct);
+            if (items.Any(i => i.Name.Equals(build.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Provider stock changed.");
+            progress(MotelStep.ProviderScripts);
             foreach (var name in new[] { "munibase-rental-provider.lsl", "munibase-managed-object-deploy.lsl" })
             {
                 var script = items.Single(i => i.Name == name);

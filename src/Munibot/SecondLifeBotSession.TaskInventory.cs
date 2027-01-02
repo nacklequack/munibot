@@ -24,9 +24,13 @@ public sealed partial class SecondLifeBotSession
             (target, token) => new TaskInventoryWriter(target).WriteAsync(inventoryName, request, token), ct);
     }
 
+    internal static bool InInventoryRange(bool inRegion, Vector3 avatar, Vector3 destination, Vector3? workSite)
+        => inRegion && (Vector3.DistanceSquared(avatar, destination) <= 8 * 8 ||
+            workSite is { } site && Vector3.DistanceSquared(avatar, site) <= 8 * 8);
+
     private async Task<T> InTaskInventoryAsync<T>(string objectUuid, string region, Vector3Dto position,
         Func<ITaskInventoryTarget, CancellationToken, Task<T>> action, CancellationToken ct,
-        bool suppressSensitiveDiagnostics = false, TimeSpan? timeoutOverride = null)
+        bool suppressSensitiveDiagnostics = false, TimeSpan? timeoutOverride = null, Vector3? workSite = null)
     {
         if (!UUID.TryParse(objectUuid, out var objectId) || objectId == UUID.Zero)
             throw new ArgumentException("Object UUID must be a nonzero UUID.");
@@ -44,7 +48,7 @@ public sealed partial class SecondLifeBotSession
             try
             {
                 await EnsureActiveGroupSettledAsync(token);
-                if (!IsCurrentSimulator(regionName) || !IsNearCurrentPosition(destination, 8))
+                if (!InInventoryRange(IsCurrentSimulator(regionName), _client.Self.SimPosition, destination, workSite))
                 {
                     // Keep the region lock until the actual teleport completes, even if its caller disconnects.
                     var teleported = await Task.Run(() => _client.Self.Teleport(regionName, destination));
