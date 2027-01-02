@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Munibot;
@@ -15,7 +16,7 @@ public sealed record DoorBuild(Guid Bot, Guid Provider, string Region, float[] P
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
 }
 public sealed record DoorQuote(Guid Id, Guid Bot, Guid Provider, int Revision, string PackageHash, string KitHash,
-    int MeshFee, int DisplayFee, DateTimeOffset Expires);
+    int MeshFee, int DisplayFee, [property: JsonRequired] DateTimeOffset? Expires);
 public sealed record DoorResult(Guid Id, Guid Provider, string Name, Guid Item, Guid Asset, Guid DeliveredItem, bool Returned);
 
 public sealed record MotelApproval(Guid Provider, string PackageHash, string KitHash, float X, float Y, float Z)
@@ -57,7 +58,7 @@ public interface IMotelGrid
     Task<DoorResult> BuildAsync(DoorBuild build, DoorPackage package, DoorQuote quote, MotelApproval approval, CancellationToken ct);
 }
 
-public sealed class ManagedMotel(IMotelGrid grid, TimeProvider clock, IConfiguration configuration)
+public sealed class ManagedMotel(IMotelGrid grid, IConfiguration configuration)
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private (DoorBuild Build, DoorQuote Quote, MotelApproval Approval)? pending;
@@ -76,10 +77,20 @@ public sealed class ManagedMotel(IMotelGrid grid, TimeProvider clock, IConfigura
             var fees = await grid.PricesAsync(package, id, ct);
             if (fees.Mesh < 0 || fees.Display < 0) throw new InvalidDataException();
             var quote = new DoorQuote(id, build.Bot, build.Provider, build.Revision, build.PackageHash,
-                build.KitHash, fees.Mesh, fees.Display, DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds() + 300));
+                build.KitHash, fees.Mesh, fees.Display, null);
             pending = (build, quote, approval);
             return quote;
         }
+        finally { gate.Release(); }
+    }
+
+    private bool Matches(DoorQuote quote) =>
+        pending is { } job && job.Quote == quote && job.Approval == Approval() && grid.Avatar == quote.Bot;
+
+    public async Task<bool> IsCurrentAsync(DoorQuote quote, CancellationToken ct)
+    {
+        if (!await gate.WaitAsync(0, ct)) throw new InvalidOperationException();
+        try { return Matches(quote); }
         finally { gate.Release(); }
     }
 
@@ -88,8 +99,8 @@ public sealed class ManagedMotel(IMotelGrid grid, TimeProvider clock, IConfigura
         if (!await gate.WaitAsync(0, ct)) throw new InvalidOperationException();
         try
         {
-            if (pending is not { } job || job.Quote != approved || approved.Expires <= clock.GetUtcNow() ||
-                job.Approval != Approval()) throw new InvalidOperationException("Review a fresh quote.");
+            if (pending is not { } job || !Matches(approved))
+                throw new InvalidOperationException("Review a fresh quote.");
             var package = job.Approval.Validate(job.Build, grid.Avatar);
             // Consume before any grid write. Lost replies and restarts cannot replay the purchase.
             pending = null;
@@ -112,6 +123,9 @@ public static class ManagedMotelEndpoints
         app.MapPost(Prefix + "/quote", (DoorBuild build, ManagedMotel service, CancellationToken ct) =>
             Run(() => service.QuoteAsync(build, ct)))
             .WithMetadata(new RequestSizeLimitAttribute(4 * 1024 * 1024))
+            .RequireMunibotScope(AuthScopes.ManagedMotel);
+        app.MapPost(Prefix + "/check", (DoorQuote quote, ManagedMotel service, CancellationToken ct) =>
+            Run(() => service.IsCurrentAsync(quote, ct)))
             .RequireMunibotScope(AuthScopes.ManagedMotel);
         app.MapPost(Prefix + "/assemble", (DoorQuote quote, ManagedMotel service, CancellationToken ct) =>
             Run(() => service.AssembleAsync(quote, ct)))

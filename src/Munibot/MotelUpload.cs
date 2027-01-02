@@ -107,7 +107,6 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
     {
         var slots = await QuoteAsync(ct);
         RequirePrice(slots, quote);
-        if (quote.Expires <= DateTimeOffset.UtcNow) throw new InvalidOperationException("Review a fresh quote.");
         progress(MotelStep.MeshUpload);
         var receipt = await Post(slots.Mesh.Uri, Resources(package), ct);
         progress(MotelStep.MeshReceipt);

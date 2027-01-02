@@ -19,12 +19,6 @@ public sealed class MotelCapabilitiesCollection;
 [Collection("Motel simulator capabilities")]
 public sealed class ManagedMotelTests
 {
-    private sealed class Clock : TimeProvider
-    {
-        internal DateTimeOffset Now = DateTimeOffset.UtcNow;
-        public override DateTimeOffset GetUtcNow() => Now;
-    }
-
     private sealed class Grid : IMotelGrid
     {
         public Guid Avatar { get; set; } = Guid.NewGuid();
@@ -43,7 +37,6 @@ public sealed class ManagedMotelTests
     }
 
     private readonly Grid grid = new();
-    private readonly Clock clock = new();
     private readonly DoorBuild request;
     private readonly IConfiguration settings;
     private readonly ManagedMotel service;
@@ -62,7 +55,7 @@ public sealed class ManagedMotelTests
             ["ManagedMotel:KitHash"] = request.KitHash,
             ["ManagedMotel:X"] = "20", ["ManagedMotel:Y"] = "23", ["ManagedMotel:Z"] = "25"
         }).Build();
-        service = new(grid, clock, settings);
+        service = new(grid, settings);
     }
 
     [Fact]
@@ -133,21 +126,28 @@ public sealed class ManagedMotelTests
     }
 
     [Fact]
-    public async Task OnlyExactUnexpiredQuoteMayBeSpentOnce()
+    public async Task OnlyLatestExactQuoteMayBeSpentOnceRegardlessOfAge()
     {
+        var older = await service.QuoteAsync(request, default);
         var quote = await service.QuoteAsync(request, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(older, default));
         Assert.Equal(0, grid.Writes);
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote with { MeshFee = 0 }, default));
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote with { Provider = Guid.NewGuid() }, default));
-        clock.Now = quote.Expires;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote, default));
-        quote = await service.QuoteAsync(request, default);
+        Assert.Null(quote.Expires);
+        Assert.False(await service.IsCurrentAsync(older, default));
+        Assert.False(await service.IsCurrentAsync(quote with { DisplayFee = 5 }, default));
+        Assert.False(await service.IsCurrentAsync(quote with { Expires = DateTimeOffset.UtcNow }, default));
+        Assert.True(await service.IsCurrentAsync(quote, default));
+        Assert.Equal(0, grid.Writes);
         var outcomes = await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
         {
             try { await service.AssembleAsync(quote, default); return true; }
             catch (InvalidOperationException) { return false; }
         }));
         Assert.Single(outcomes, x => x);
+        Assert.False(await service.IsCurrentAsync(quote, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote, default));
         Assert.Equal(1, grid.Writes);
     }
 
@@ -184,11 +184,14 @@ public sealed class ManagedMotelTests
         var free = MotelUpload.ReadQuote(price);
         var quote = await service.QuoteAsync(request, default);
         MotelUpload.RequirePrice(new(free with { Fee = 11 }, free), quote);
+        Assert.Throws<InvalidOperationException>(() => MotelUpload.RequirePrice(new(free, free), quote));
+        Assert.Throws<InvalidOperationException>(() => MotelUpload.RequirePrice(new(free with { Fee = 11 }, free with { Fee = 1 }), quote));
         Assert.Throws<InvalidOperationException>(() => MotelUpload.RequirePrice(new(free, free with { Fee = 11 }), quote));
     }
 
     [Theory]
     [InlineData("/api/managed-motel/quote")]
+    [InlineData("/api/managed-motel/check")]
     [InlineData("/API/MANAGED-MOTEL/assemble/")]
     public void AnonymousDevelopmentNeverEnablesAssembly(string path)
     {
@@ -202,10 +205,12 @@ public sealed class ManagedMotelTests
     {
         var quote = await service.QuoteAsync(request, default);
         settings["ManagedMotel:X"] = "21";
+        Assert.False(await service.IsCurrentAsync(quote, default));
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote, default));
         settings["ManagedMotel:X"] = "20";
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            new ManagedMotel(grid, clock, settings).AssembleAsync(quote, default));
+        var restarted = new ManagedMotel(grid, settings);
+        Assert.False(await restarted.IsCurrentAsync(quote, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.AssembleAsync(quote, default));
         Assert.Equal(0, grid.Writes);
     }
 
@@ -239,11 +244,18 @@ public sealed class ManagedMotelTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync(url, request)).StatusCode);
         http.DefaultRequestHeaders.Add("X-Munibot-Token", "test-stock");
         Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync(url, request)).StatusCode);
+        const string check = "/api/managed-motel/check";
+        var restricted = await service.QuoteAsync(request, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync(check, restricted)).StatusCode);
         http.DefaultRequestHeaders.Clear();
         http.DefaultRequestHeaders.Add("X-Munibot-Token", "test-build");
         var quote = await (await http.PostAsJsonAsync(url, request)).Content.ReadFromJsonAsync<DoorQuote>();
         Assert.NotNull(quote);
+        Assert.Null(quote.Expires);
+        Assert.True(await (await http.PostAsJsonAsync(check, quote)).Content.ReadFromJsonAsync<bool>());
+        Assert.Equal(0, grid.Writes);
         Assert.Equal(HttpStatusCode.OK, (await http.PostAsJsonAsync("/api/managed-motel/assemble", quote)).StatusCode);
+        Assert.False(await (await http.PostAsJsonAsync(check, quote)).Content.ReadFromJsonAsync<bool>());
         Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync("/api/managed-motel/assemble", quote)).StatusCode);
         Assert.Equal(1, grid.Writes);
     }

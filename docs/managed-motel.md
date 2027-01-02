@@ -47,12 +47,18 @@ repeated quotes and separately authorized uploads.
    script and notecard payloads. Hash the UTF-8 concatenation of
    `name:lowercaseSha256OfBytes\n` sorted by ordinal name for the kit pin.
    The atlas is in the package. Limit package size to 2 MiB and request to 4 MiB.
-2. Display both integer L$ fees, both hashes, target and expiry to the Admin.
-   POST the exact returned `DoorQuote` to `/api/managed-motel/assemble` only after
-   approval. A quote lasts five minutes. Only the most recent quote lives in
-   memory. A restart discards it. Set the client timeout to ten minutes.
-3. The service consumes the quote before writes, checks the provider and pad,
-   then re-quotes on the destination simulator. A price change prevents purchase.
+2. Display both integer L$ fees, both hashes and the target to the Admin.
+   A quote has no deadline. The response explicitly includes `"expires": null`.
+   Munibot keeps only the latest package and quote in memory. A replacement
+   or a restart invalidates the old quote. POST the exact `DoorQuote` to
+   `/api/managed-motel/check` before recording a build attempt. This requires
+   the assembly scope and returns a JSON boolean without consuming the quote
+   or contacting the grid. If false, request a new quote. If unavailable,
+   check again later. Only after Admin approval and a successful check, POST
+   the same quote to `/api/managed-motel/assemble` with a ten-minute timeout.
+3. Assembly independently verifies and consumes the exact quote before writes,
+   checks the provider and pad, then obtains fresh upload URLs and prices on
+   the destination simulator. A change to either fee prevents purchase.
    It uploads the object and reader atlas, reuses seven material assets, writes
    four cards and five Mono scripts, and starts only the fixture. It takes the
    tagged object into Objects and copies it into the provider, retaining the original.
