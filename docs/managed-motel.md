@@ -39,6 +39,13 @@ simulator must provide that capability for the initial quote, the new quote
 at the assembly location and the material write. The same login supports
 repeated quotes and separately authorized uploads.
 
+If the simulator offers `MeshUploadFlag`, Munibot checks the account before
+each quote, including the price check immediately before purchase. An advertised
+service must confirm `mesh_upload_status=valid`. A stop at `MeshPermission`
+means permission could not be confirmed. Check the account's mesh eligibility
+in the viewer before trying another build. The destination must also offer
+`FetchInventory2` before the first upload.
+
 ## Private HTTP contract
 
 1. POST `/api/managed-motel/quote` with the `DoorBuild` JSON. Supply the signed-in
@@ -68,6 +75,19 @@ repeated quotes and separately authorized uploads.
    release before new placements. A simulator acknowledgement of a material
    write still requires visual acceptance on a disposable placement.
 
+## Upload receipts
+
+Crucible accepts mesh receipts containing the new item and asset IDs without
+a `state` field. Munibot also accepts that shape for a mesh. An explicit state
+must be `complete`, and the reader texture always requires `complete`.
+Grid errors override IDs. Both IDs must be valid and nonzero.
+
+Before proceeding, Munibot reads the exact item from the simulator. It checks
+the item and asset IDs, name, types, bot ownership and full Modify, Copy and
+Transfer rights. A missing or unanswered inventory read can be repeated up to
+twice. Conflicting or ambiguous results stop immediately. The bot never repeats
+an upload to resolve an uncertain receipt.
+
 ## Recovery
 
 Check the Munibot log for the last failed step. `MaterialCapability` means
@@ -79,11 +99,19 @@ The `Upload started` flag stays true from the first mesh upload attempt onward,
 even on a later provider check. It does not confirm a purchase. The log omits
 capability URLs, grid replies, inventory identifiers and credentials.
 
+At `MeshReceipt` or `DisplayReceipt`, check the logged receipt issue.
+`GridError` indicates an explicit error. `Malformed`, `UnexpectedState` and
+invalid IDs mean the reply could not establish completion. `ItemMissing`
+means the last inventory reply had no item. `InventoryUnavailable` means there
+was no usable answer. A mismatch or missing permissions means the item failed
+verification. None of these results establishes whether the grid charged a fee.
+
 Any missing reply, incomplete receipt, failed return or disagreement is an
 inspection stop. **Never retry a purchase automatically.** Check the bot's location,
 wallet history, Objects and Textures folders, provider inventory and pad. The
-temporary name or description is `Thornmere ` followed by the quote UUID without
-hyphens. The finished name is `Munibase Motel vN`. A mesh fee can be incurred
+temporary mesh name is `Thornmere ` followed by the quote UUID without hyphens.
+The upload description uses the UUID with hyphens. Look for `Motel display` in
+Textures. The finished name is `Munibase Motel vN`. A mesh fee can be incurred
 even if the texture or subsequent assembly fails. Leave uncertain objects in
 place for the operator. Resolve the incident in Munibase before requesting
 another revision. Changing any pinned input requires a fresh review.

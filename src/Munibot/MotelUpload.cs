@@ -3,6 +3,18 @@ using OpenMetaverse.StructuredData;
 
 namespace Munibot;
 
+// Only these fixed reasons may be recorded, never the simulator's reply or URL.
+internal enum MotelReceiptIssue
+{
+    Malformed, GridError, UnexpectedState, InvalidItemId, InvalidAssetId, InventoryUnavailable, ItemMissing,
+    ItemMismatch, AssetMismatch, NameMismatch, TypeMismatch, OwnerMismatch, MissingPermissions
+}
+
+internal sealed class MotelReceiptException(MotelReceiptIssue issue) : Exception(issue.ToString())
+{
+    internal MotelReceiptIssue Issue => issue;
+}
+
 // The encoder stays in Crucible. This client only accepts the reviewed single convex door.
 internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage package, Guid id,
     Action<MotelStep> progress)
@@ -59,6 +71,16 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
     {
         progress(MotelStep.MaterialCapability);
         _ = Materials();
+        if (sim.Caps?.CapabilityURI("MeshUploadFlag") is { } flag)
+        {
+            progress(MotelStep.MeshPermission);
+            if (client.Network.CurrentSim != sim || flag is not { IsAbsoluteUri: true, Scheme: "https", UserInfo: "" })
+                throw new InvalidOperationException("Check the mesh permission service.");
+            var data = await client.HttpCapsClient.GetByteArrayAsync(flag, ct);
+            if (TaskInventoryAssetCodec.ReadResponse(data) is not OSDMap status ||
+                status.ContainsKey("error") || status["mesh_upload_status"].AsString() != "valid")
+                throw new InvalidOperationException("The grid did not confirm mesh upload permission.");
+        }
         progress(MotelStep.GridQuote);
         var cap = sim.Caps?.CapabilityURI("NewFileAgentInventory") ?? throw new InvalidOperationException();
         var textures = client.Inventory.FindFolderForType(AssetType.Texture);
@@ -88,13 +110,16 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
         return new(mesh, ReadQuote(result));
     }
 
-    private async Task<OSDMap> Post(Uri url, OSD body, CancellationToken ct)
+    private async Task<OSDMap> Post(Uri url, OSD body, CancellationToken ct) =>
+        OSDParser.Deserialize(await PostBytes(url, body, ct)) as OSDMap ?? throw new InvalidDataException();
+
+    private async Task<byte[]> PostBytes(Uri url, OSD body, CancellationToken ct)
     {
         if (client.Network.CurrentSim != sim) throw new InvalidOperationException();
         var reply = await client.HttpCapsClient.PostAsync(url, OSDFormat.Xml, body, ct);
         using var response = reply.response;
         response.EnsureSuccessStatusCode();
-        return OSDParser.Deserialize(reply.data) as OSDMap ?? throw new InvalidDataException();
+        return reply.data;
     }
 
     internal static void RequirePrice(Slots slots, DoorQuote quote)
@@ -107,31 +132,82 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
     {
         var slots = await QuoteAsync(ct);
         RequirePrice(slots, quote);
+        var owner = new UUID(quote.Bot);
+        CheckSession(owner, ct);
+        progress(MotelStep.Inventory);
+        if (sim.Caps?.CapabilityURI("FetchInventory2") == null)
+            throw new InvalidOperationException("The simulator cannot verify the purchase inventory.");
         progress(MotelStep.MeshUpload);
-        var receipt = await Post(slots.Mesh.Uri, Resources(package), ct);
+        var receipt = await PostBytes(slots.Mesh.Uri, Resources(package), ct);
         progress(MotelStep.MeshReceipt);
-        var mesh = await VerifyAsync(receipt, TemporaryName, AssetType.Object, ct);
-        if (client.Network.CurrentSim != sim) throw new InvalidOperationException();
+        var mesh = await VerifyAsync(receipt, TemporaryName, AssetType.Object, owner, ct);
+        CheckSession(owner, ct);
         progress(MotelStep.DisplayUpload);
         var response = await client.HttpCapsClient.PostAsync(slots.Display.Uri, "application/octet-stream", package.Display, ct);
         using var status = response.response;
         status.EnsureSuccessStatusCode();
         progress(MotelStep.DisplayReceipt);
-        var display = await VerifyAsync(OSDParser.Deserialize(response.data) as OSDMap, "Motel display", AssetType.Texture, ct);
+        var display = await VerifyAsync(response.data, "Motel display", AssetType.Texture, owner, ct);
         return (mesh, display);
     }
 
-    private async Task<InventoryItem> VerifyAsync(OSDMap? result, string name, AssetType type, CancellationToken ct)
+    private static (UUID Item, UUID Asset) ReadReceipt(byte[] data, AssetType type)
     {
-        if (result == null || result["state"].AsString() != "complete" ||
-            result["new_inventory_item"].AsUUID() == UUID.Zero || result["new_asset"].AsUUID() == UUID.Zero)
-            throw new InvalidDataException("Unconfirmed purchase.");
-        var id = result["new_inventory_item"].AsUUID();
-        var item = await client.Inventory.FetchItemAsync(id, client.Self.AgentID, ct);
-        if (item == null || item.UUID != id || item.Name != name || item.AssetType != type ||
-            item.AssetUUID != result["new_asset"].AsUUID() || !Full(item, client.Self.AgentID))
-            throw new InvalidDataException("Unconfirmed inventory item.");
+        if (TaskInventoryAssetCodec.ReadResponse(data) is not OSDMap result)
+            throw new MotelReceiptException(MotelReceiptIssue.Malformed);
+        if (result.ContainsKey("error") || result.ContainsKey("errors") || result["state"].AsString() == "error" ||
+            (result.TryGetValue("success", out var success) && !success.AsBoolean()))
+            throw new MotelReceiptException(MotelReceiptIssue.GridError);
+        // Crucible accepts mesh replies with just the two IDs. An explicit state always wins.
+        if ((type != AssetType.Object || result.ContainsKey("state")) && result["state"].AsString() != "complete")
+            throw new MotelReceiptException(MotelReceiptIssue.UnexpectedState);
+        return (RequiredId(result["new_inventory_item"], MotelReceiptIssue.InvalidItemId),
+            RequiredId(result["new_asset"], MotelReceiptIssue.InvalidAssetId));
+
+        static UUID RequiredId(OSD value, MotelReceiptIssue issue) =>
+            value.Type is OSDType.UUID or OSDType.String && Guid.TryParseExact(value.AsString(), "D", out var guid)
+                && guid != Guid.Empty ? new UUID(guid) : throw new MotelReceiptException(issue);
+    }
+
+    private async Task<InventoryItem> VerifyAsync(byte[] data, string name, AssetType type, UUID owner, CancellationToken ct)
+    {
+        var (itemId, asset) = ReadReceipt(data, type);
+        var inventoryType = type == AssetType.Object ? InventoryType.Object : InventoryType.Texture;
+        var item = await ReadItemAsync(itemId, owner, ct);
+        if (item.UUID != itemId) throw new MotelReceiptException(MotelReceiptIssue.ItemMismatch);
+        if (item.AssetUUID != asset) throw new MotelReceiptException(MotelReceiptIssue.AssetMismatch);
+        if (item.Name != name) throw new MotelReceiptException(MotelReceiptIssue.NameMismatch);
+        if (item.AssetType != type || item.InventoryType != inventoryType) throw new MotelReceiptException(MotelReceiptIssue.TypeMismatch);
+        if (item.OwnerID != owner) throw new MotelReceiptException(MotelReceiptIssue.OwnerMismatch);
+        if (!FullPermissions(item, owner)) throw new MotelReceiptException(MotelReceiptIssue.MissingPermissions);
         return item;
+    }
+
+    private async Task<InventoryItem> ReadItemAsync(UUID itemId, UUID owner, CancellationToken ct)
+    {
+        // FetchItemAsync waits for an event even after an empty reply. Only repeat the exact HTTP read.
+        var requested = new Dictionary<UUID, UUID> { [itemId] = owner };
+        List<InventoryItem>? items = null;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(250 * attempt, ct);
+            CheckSession(owner, ct);
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            read.CancelAfter(TimeSpan.FromSeconds(5));
+            items = null;
+            await client.Inventory.RequestFetchInventoryHttpAsync(requested, read.Token, reply => items = reply);
+            CheckSession(owner, ct);
+            if (items is [var item]) return item;
+            if (items is { Count: > 1 }) throw new MotelReceiptException(MotelReceiptIssue.ItemMismatch);
+        }
+        throw new MotelReceiptException(items == null ? MotelReceiptIssue.InventoryUnavailable : MotelReceiptIssue.ItemMissing);
+    }
+
+    private void CheckSession(UUID owner, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (client.Network.CurrentSim != sim || owner == UUID.Zero || client.Self.AgentID != owner)
+            throw new InvalidOperationException("The upload session changed.");
     }
 
     internal static bool Full(InventoryItem item, UUID owner) =>

@@ -6,7 +6,7 @@ namespace Munibot;
 internal enum MotelStep
 {
     ProviderAccess, ProviderTarget, ProviderPermissions, ProviderStock, ProviderScripts,
-    Inventory, Pad, MaterialCapability, GridQuote, MeshUpload, MeshReceipt,
+    Inventory, Pad, MaterialCapability, MeshPermission, GridQuote, MeshUpload, MeshReceipt,
     DisplayUpload, DisplayReceipt, Rez, Materials, Contents, Fixture, Take, Delivery
 }
 
@@ -57,10 +57,10 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
                     pad, position, Progress, token),
                 ct, suppressSensitiveDiagnostics: true, timeoutOverride: TimeSpan.FromMinutes(8), workSite: pad);
         }
-        catch
+        catch (Exception ex)
         {
-            logger.LogWarning("Managed motel assembly stopped at {Stage}. Upload started: {UploadStarted}. Inspect before retrying.",
-                stage, uploadStarted);
+            logger.LogWarning("Managed motel assembly stopped at {Stage}. Upload started: {UploadStarted}. Receipt issue: {ReceiptIssue}. Inspect before retrying.",
+                stage, uploadStarted, (ex as MotelReceiptException)?.Issue);
             throw;
         }
         finally
