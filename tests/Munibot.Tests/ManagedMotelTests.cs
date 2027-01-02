@@ -65,6 +65,31 @@ public sealed class ManagedMotelTests
         service = new(grid, clock, settings);
     }
 
+    [Fact]
+    public void StayAtTheWorkSpotWhenThePadIsNearButTheProviderIsAcrossTheRoom()
+    {
+        var start = new Vector3(111, 112, 31);
+        var rack = new Vector3(101.8f, 102.5f, 32.25f);
+        var pad = new Vector3(106.8f, 105.5f, 32.25f);
+
+        Assert.True(SecondLifeBotSession.InInventoryRange(true, start, rack, pad));
+        Assert.False(SecondLifeBotSession.InInventoryRange(false, start, rack, pad));
+        Assert.False(SecondLifeBotSession.InInventoryRange(true, start, rack, null));
+    }
+
+    [Fact]
+    public void CheckThreeDimensionalRangeAtBothWorkLocations()
+    {
+        var rack = new Vector3(15, 20, 25);
+        var pad = new Vector3(20, 20, 25);
+        Assert.True(SecondLifeBotSession.InInventoryRange(true, new(20, 20, 33), rack, pad));
+        Assert.False(SecondLifeBotSession.InInventoryRange(true, new(20, 20, 33.01f), rack, pad));
+        Assert.True(SecondLifeBotSession.InInventoryRange(true, new(7, 20, 25), rack, pad));
+        Assert.True(SecondLifeBotSession.InInventoryRange(true, new(7, 20, 25), rack, null));
+        Assert.False(SecondLifeBotSession.InInventoryRange(false, rack, rack, pad));
+        Assert.False(SecondLifeBotSession.InInventoryRange(true, new(float.NaN, 20, 25), rack, pad));
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]

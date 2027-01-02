@@ -28,6 +28,12 @@ bot, without group modify permission, with the provider and deployer scripts run
 Keep the location fixed and leave room around both objects. Verify the bot can
 return to its starting position. Keep all L$ spending behind the staff confirmation.
 
+When the bot is already in Thornmere within 8 m of either the approved assembly
+pad or the provider, it stays put and aims the camera at the provider. Measure
+the distance in three dimensions. Otherwise it travels to the provider. Only
+assembly uses the configured pad as an additional work location. The bot still
+checks the exact provider UUID, position, permissions, inventory and scripts.
+
 When configured, Munibot requests `ModifyMaterialParams` before login. The
 simulator must provide that capability for the initial quote, the new quote
 at the assembly location and the material write. The same login supports
@@ -60,9 +66,12 @@ repeated quotes and separately authorized uploads.
 
 Check the Munibot log for the last failed step. `MaterialCapability` means
 the simulator did not supply a usable material endpoint before the quote.
-`MeshUpload` and later steps can leave inventory or in-world objects behind.
-A failure during a provider check can also happen after upload. The log
-omits capability URLs, grid replies, inventory identifiers and credentials.
+`ProviderAccess` covers travel and finding a modifiable, rezzed target.
+`ProviderTarget`, `ProviderPermissions`, `ProviderStock` and `ProviderScripts`
+identify the checks on the provider. Some checks repeat after upload.
+The `Upload started` flag stays true from the first mesh upload attempt onward,
+even on a later provider check. It does not confirm a purchase. The log omits
+capability URLs, grid replies, inventory identifiers and credentials.
 
 Any missing reply, incomplete receipt, failed return or disagreement is an
 inspection stop. **Never retry a purchase automatically.** Check the bot's location,
