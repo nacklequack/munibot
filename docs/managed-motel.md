@@ -28,6 +28,11 @@ bot, without group modify permission, with the provider and deployer scripts run
 Keep the location fixed and leave room around both objects. Verify the bot can
 return to its starting position. Keep all L$ spending behind the staff confirmation.
 
+When configured, Munibot requests `ModifyMaterialParams` before login. The
+simulator must provide that capability for the initial quote, the new quote
+at the assembly location and the material write. The same login supports
+repeated quotes and separately authorized uploads.
+
 ## Private HTTP contract
 
 1. POST `/api/managed-motel/quote` with the `DoorBuild` JSON. Supply the signed-in
@@ -52,6 +57,12 @@ return to its starting position. Keep all L$ spending behind the staff confirmat
    write still requires visual acceptance on a disposable placement.
 
 ## Recovery
+
+Check the Munibot log for the last failed step. `MaterialCapability` means
+the simulator did not supply a usable material endpoint before the quote.
+`MeshUpload` and later steps can leave inventory or in-world objects behind.
+A failure during a provider check can also happen after upload. The log
+omits capability URLs, grid replies, inventory identifiers and credentials.
 
 Any missing reply, incomplete receipt, failed return or disagreement is an
 inspection stop. **Never retry a purchase automatically.** Check the bot's location,

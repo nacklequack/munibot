@@ -104,6 +104,11 @@ public static class ManagedMotelEndpoints
     public const string Prefix = "/api/managed-motel";
     public static void MapManagedMotel(this WebApplication app)
     {
+        // The session starts after route registration. Every simulator uses the SDK's
+        // process-wide seed list, including destinations reached by teleport.
+        if (app.Configuration.GetSection("ManagedMotel").Exists())
+            MotelUpload.RegisterMaterialCapability();
+
         app.MapPost(Prefix + "/quote", (DoorBuild build, ManagedMotel service, CancellationToken ct) =>
             Run(() => service.QuoteAsync(build, ct)))
             .WithMetadata(new RequestSizeLimitAttribute(4 * 1024 * 1024))

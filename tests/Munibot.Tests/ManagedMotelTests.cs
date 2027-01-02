@@ -7,11 +7,16 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using OpenMetaverse;
 using OpenMetaverse.StructuredData;
 using Xunit;
 
 namespace Munibot.Tests;
 
+[CollectionDefinition("Motel simulator capabilities", DisableParallelization = true)]
+public sealed class MotelCapabilitiesCollection;
+
+[Collection("Motel simulator capabilities")]
 public sealed class ManagedMotelTests
 {
     private sealed class Clock : TimeProvider
@@ -60,6 +65,48 @@ public sealed class ManagedMotelTests
         service = new(grid, clock, settings);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ConfiguredServiceRequestsMaterialsBeforeLogin(bool enabled, bool sdkAlreadyRequestsMaterials)
+    {
+        var original = Caps.AllCapabilities;
+        try
+        {
+            Caps.AllCapabilities = new OSDArray(original.Where(c => c.AsString() != "ModifyMaterialParams").ToList());
+            if (sdkAlreadyRequestsMaterials) Caps.AllCapabilities.Add("ModifyMaterialParams");
+            var builder = WebApplication.CreateBuilder();
+            builder.Configuration.Sources.Clear();
+            if (enabled) builder.Configuration.AddConfiguration(settings);
+            builder.Services.AddSingleton(service);
+            await using var app = builder.Build();
+            app.MapManagedMotel();
+            var requested = Caps.AllCapabilities.Select(c => c.AsString()).ToArray();
+            Assert.Single(requested, name => name == "NewFileAgentInventory");
+            if (enabled) Assert.Single(requested, name => name == "ModifyMaterialParams");
+            else Assert.DoesNotContain("ModifyMaterialParams", requested);
+        }
+        finally { Caps.AllCapabilities = original; }
+    }
+
+    [Fact]
+    public void CheckMaterialServiceOnEachSimulatorAndNeverDiscloseItsUrl()
+    {
+        var accepted = new Uri("https://sim.invalid/temporary");
+        var cap = MotelUpload.RequireMaterialCapability(name =>
+            name == "ModifyMaterialParams" ? accepted : null);
+        Assert.Equal(accepted, cap);
+        foreach (var refused in new Uri?[] { null, new("/temporary", UriKind.Relative),
+                     new("http://sim.invalid/temporary"), new("https://user@sim.invalid/temporary") })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                MotelUpload.RequireMaterialCapability(_ => refused));
+            Assert.Contains("ModifyMaterialParams", error.Message);
+            Assert.DoesNotContain("temporary", error.Message);
+        }
+    }
+
     [Fact]
     public async Task OnlyExactUnexpiredQuoteMayBeSpentOnce()
     {
@@ -75,7 +122,7 @@ public sealed class ManagedMotelTests
             try { await service.AssembleAsync(quote, default); return true; }
             catch (InvalidOperationException) { return false; }
         }));
-        Assert.Single(outcomes.Where(x => x));
+        Assert.Single(outcomes, x => x);
         Assert.Equal(1, grid.Writes);
     }
 

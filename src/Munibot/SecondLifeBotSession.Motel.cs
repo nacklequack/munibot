@@ -2,6 +2,13 @@ using OpenMetaverse;
 
 namespace Munibot;
 
+// Only fixed stage names are safe to log. Grid exceptions can include temporary upload URLs.
+internal enum MotelStep
+{
+    Provider, Inventory, Pad, MaterialCapability, GridQuote, MeshUpload, MeshReceipt,
+    DisplayUpload, DisplayReceipt, Rez, Materials, Contents, Fixture, Take, Delivery
+}
+
 public sealed partial class SecondLifeBotSession : IMotelGrid
 {
     Guid IMotelGrid.Avatar => IsOnline ? Guid.Parse(AgentId) : Guid.Empty;
@@ -10,10 +17,17 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
     {
         EnsureOnline();
         await _inventoryLock.WaitAsync(ct);
+        var stage = MotelStep.GridQuote;
         try
         {
-            var slots = await new MotelUpload(_client, _client.Network.CurrentSim!, package, id).QuoteAsync(ct);
+            var slots = await new MotelUpload(_client, _client.Network.CurrentSim!, package, id,
+                step => stage = step).QuoteAsync(ct);
             return (slots.Mesh.Fee, slots.Display.Fee);
+        }
+        catch
+        {
+            logger.LogWarning("Managed motel quote stopped at {Stage}.", stage);
+            throw;
         }
         finally { _inventoryLock.Release(); }
     }
@@ -26,12 +40,18 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
         var position = new Vector3Dto(build.Position[0], build.Position[1], build.Position[2]);
         DoorResult result;
         var returned = false;
+        var stage = MotelStep.Provider;
         try
         {
             result = await InTaskInventoryAsync(build.Provider.ToString(), build.Region, position,
                 (target, token) => AssembleAsync((GridTaskInventoryTarget)target, build, package, quote,
-                    new(approval.X, approval.Y, approval.Z), position, token),
+                    new(approval.X, approval.Y, approval.Z), position, step => stage = step, token),
                 ct, suppressSensitiveDiagnostics: true, timeoutOverride: TimeSpan.FromMinutes(8));
+        }
+        catch
+        {
+            logger.LogWarning("Managed motel assembly stopped at {Stage}. Inspect before retrying.", stage);
+            throw;
         }
         finally
         {
@@ -50,12 +70,12 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
     }
 
     private async Task<DoorResult> AssembleAsync(GridTaskInventoryTarget provider, DoorBuild build, DoorPackage package,
-        DoorQuote quote, Vector3 pad, Vector3Dto position, CancellationToken ct)
+        DoorQuote quote, Vector3 pad, Vector3Dto position, Action<MotelStep> progress, CancellationToken ct)
     {
         var sim = _client.Network.CurrentSim!;
         var owner = _client.Self.AgentID;
         var folder = _client.Inventory.FindFolderForType(AssetType.Object);
-        var upload = new MotelUpload(_client, sim, package, quote.Id);
+        var upload = new MotelUpload(_client, sim, package, quote.Id, progress);
         var destination = new Vector3(position.X, position.Y, position.Z);
         void Check(Primitive obj, Vector3 location)
         {
@@ -66,6 +86,7 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
         }
         async Task VerifyProvider()
         {
+            progress(MotelStep.Provider);
             Check(provider.Target, destination);
             var props = await provider.ReadPropertiesAsync(ct);
             var items = await provider.ReadInventoryAsync(ct);
@@ -90,24 +111,28 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
 
         void RequireClearPad()
         {
+            progress(MotelStep.Pad);
             if (sim.ObjectsPrimitives.Values.Any(p => p.ParentID == 0 && Vector3.Distance(p.Position, pad) < .8f))
                 throw new InvalidOperationException("Check the assembly pad.");
         }
         await VerifyProvider();
-        if (folder == UUID.Zero || (await FindTaken()).Length != 0 ||
-            sim.Caps?.CapabilityURI("ModifyMaterialParams") == null)
-            throw new InvalidOperationException("Check the inventory and region capabilities.");
+        progress(MotelStep.Inventory);
+        if (folder == UUID.Zero || (await FindTaken()).Length != 0)
+            throw new InvalidOperationException("Check the inventory.");
         RequireClearPad();
         var (mesh, display) = await upload.PurchaseAsync(quote, ct);
         RequireClearPad();
+        progress(MotelStep.Rez);
         var door = await RezDoorAsync(sim, mesh, pad, ct);
         var target = new GridTaskInventoryTarget(_client, sim, door, logger);
         Check(door, pad);
         if (Vector3.Distance(door.Scale, new(package.Scale[0], package.Scale[1], package.Scale[2])) > .005f ||
             (await target.ReadPropertiesAsync(ct)).OwnerID != owner) throw new InvalidOperationException();
+        progress(MotelStep.Materials);
         await upload.DressAsync(door, ct);
 
         // Copying the atlas first makes an empty task inventory read an error throughout assembly.
+        progress(MotelStep.Contents);
         await PutCopyAsync(sim, target, display, ct);
         var writer = new TaskInventoryWriter(target);
         var verifiedItems = new Dictionary<string, UUID> { [display.Name] = display.AssetUUID };
@@ -130,6 +155,7 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
                 !verifiedItems.TryGetValue(i.Name, out var expected) ||
                 (i.Name == display.Name ? i.AssetUUID : i.UUID) != expected))
             throw new InvalidOperationException("Door contents changed.");
+        progress(MotelStep.Fixture);
         var fixture = inventory.Single(i => i.Name == "munibase-rental-fixture.lsl");
         _client.Inventory.RequestSetScriptRunning(door.ID, fixture.UUID, true);
         _client.Objects.SetDescription(sim, door.LocalID, upload.TemporaryName);
@@ -142,6 +168,7 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
             (verified.Permissions.OwnerMask & full) != full || (verified.Permissions.GroupMask & PermissionMask.Modify) != 0 ||
             !await target.ReadRunningAsync(fixture, ct)) throw new InvalidOperationException("Fixture not ready.");
         await VerifyProvider();
+        progress(MotelStep.Take);
         Check(door, pad);
         _client.Inventory.RequestDeRezToInventory(door.LocalID, DeRezDestination.AgentInventoryTake, folder, UUID.Random());
         for (var retry = 0; retry < 25; retry++)
@@ -153,6 +180,7 @@ public sealed partial class SecondLifeBotSession : IMotelGrid
             if (!MotelUpload.Full(taken, owner) || taken.Description != upload.TemporaryName ||
                 taken.UUID == mesh.UUID || taken.AssetUUID == mesh.AssetUUID) throw new InvalidOperationException("Take not verified.");
             await VerifyProvider();
+            progress(MotelStep.Delivery);
             var delivered = await PutCopyAsync(sim, provider, taken, ct);
             return new(quote.Id, build.Provider, build.Name, Guid.Parse(taken.UUID.ToString()),
                 Guid.Parse(taken.AssetUUID.ToString()), Guid.Parse(delivered.UUID.ToString()), false);

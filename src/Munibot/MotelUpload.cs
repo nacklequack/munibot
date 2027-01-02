@@ -4,8 +4,27 @@ using OpenMetaverse.StructuredData;
 namespace Munibot;
 
 // The encoder stays in Crucible. This client only accepts the reviewed single convex door.
-internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage package, Guid id)
+internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage package, Guid id,
+    Action<MotelStep> progress)
 {
+    private const string MaterialCapability = "ModifyMaterialParams";
+
+    internal static void RegisterMaterialCapability()
+    {
+        if (!Caps.AllCapabilities.Any(cap => cap.AsString() == MaterialCapability))
+            Caps.AllCapabilities.Add(MaterialCapability);
+    }
+
+    internal static Uri RequireMaterialCapability(Func<string, Uri?> resolve)
+    {
+        var uri = resolve(MaterialCapability);
+        if (uri is not { IsAbsoluteUri: true, Scheme: "https", UserInfo: "" })
+            throw new InvalidOperationException("The simulator did not supply ModifyMaterialParams.");
+        return uri;
+    }
+
+    private Uri Materials() => RequireMaterialCapability(name => sim.Caps?.CapabilityURI(name));
+
     internal sealed record Slot(Uri Uri, int Fee);
     internal sealed record Slots(Slot Mesh, Slot Display);
 
@@ -38,6 +57,9 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
 
     internal async Task<Slots> QuoteAsync(CancellationToken ct)
     {
+        progress(MotelStep.MaterialCapability);
+        _ = Materials();
+        progress(MotelStep.GridQuote);
         var cap = sim.Caps?.CapabilityURI("NewFileAgentInventory") ?? throw new InvalidOperationException();
         var textures = client.Inventory.FindFolderForType(AssetType.Texture);
         var objects = client.Inventory.FindFolderForType(AssetType.Object);
@@ -86,11 +108,16 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
         var slots = await QuoteAsync(ct);
         RequirePrice(slots, quote);
         if (quote.Expires <= DateTimeOffset.UtcNow) throw new InvalidOperationException("Review a fresh quote.");
-        var mesh = await VerifyAsync(await Post(slots.Mesh.Uri, Resources(package), ct), TemporaryName, AssetType.Object, ct);
+        progress(MotelStep.MeshUpload);
+        var receipt = await Post(slots.Mesh.Uri, Resources(package), ct);
+        progress(MotelStep.MeshReceipt);
+        var mesh = await VerifyAsync(receipt, TemporaryName, AssetType.Object, ct);
         if (client.Network.CurrentSim != sim) throw new InvalidOperationException();
+        progress(MotelStep.DisplayUpload);
         var response = await client.HttpCapsClient.PostAsync(slots.Display.Uri, "application/octet-stream", package.Display, ct);
         using var status = response.response;
         status.EnsureSuccessStatusCode();
+        progress(MotelStep.DisplayReceipt);
         var display = await VerifyAsync(OSDParser.Deserialize(response.data) as OSDMap, "Motel display", AssetType.Texture, ct);
         return (mesh, display);
     }
@@ -119,7 +146,7 @@ internal sealed class MotelUpload(GridClient client, Simulator sim, DoorPackage 
 
     internal async Task DressAsync(Primitive door, CancellationToken ct)
     {
-        var cap = sim.Caps?.CapabilityURI("ModifyMaterialParams") ?? throw new InvalidOperationException();
+        var cap = Materials();
         var changes = new OSDArray();
         // Face 0 remains untextured. The fixture later paints the confirmed label.
         for (var face = 1; face < package.Materials.Length; face++)
