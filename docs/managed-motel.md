@@ -1,0 +1,63 @@
+# Managed Thornmere doors
+
+This pilot builds one versioned template in a Munibot-owned rental provider on Agni.
+It does not install doors, change leases, roll out scripts or enable rental payments.
+
+## Operator setup
+
+Use a single service instance behind the private API. Require a configured token
+with `sl.motel.assemble` and restrict it to Munibase. The normal service wildcard
+also grants this permission. Anonymous development mode is denied. Separate
+inventory and texture scopes alone cannot purchase a build.
+
+Supply the following ASP.NET environment settings to this process only.
+Omitting the section leaves assembly unavailable. Do not put these in the bot YAML.
+
+| Name | Value |
+| --- | --- |
+| `ManagedMotel__Provider` | Exact approved Thornmere rental provider object UUID |
+| `ManagedMotel__PackageHash` | Lowercase SHA-256 of the reviewed Crucible package bytes |
+| `ManagedMotel__KitHash` | Lowercase SHA-256 shown under Assembly requirements after reviewing the current Munibase files |
+| `ManagedMotel__X`, `ManagedMotel__Y`, `ManagedMotel__Z` | Finite local coordinates of the door center in a reserved, clear assembly area 2–6 m from the provider |
+
+Keep the pad clear of people and objects, including large or linked objects whose
+centers are farther away. The nearby-root check cannot establish collision clearance.
+Verify bot rights to upload mesh, use the Agni materials, rez, run scripts and take
+objects on this parcel. The provider must be a root object owned by the signed-in
+bot, without group modify permission, with the provider and deployer scripts running.
+Keep the location fixed and leave room around both objects. Verify the bot can
+return to its starting position. Keep all L$ spending behind the staff confirmation.
+
+## Private HTTP contract
+
+1. POST `/api/managed-motel/quote` with the `DoorBuild` JSON. Supply the signed-in
+   bot UUID, pinned provider, region `Thornmere`, reported provider position [x,y,z],
+   integer revision 1–9999, base64 package bytes and a dictionary of nine base64
+   script and notecard payloads. Hash the UTF-8 concatenation of
+   `name:lowercaseSha256OfBytes\n` sorted by ordinal name for the kit pin.
+   The atlas is in the package. Limit package size to 2 MiB and request to 4 MiB.
+2. Display both integer L$ fees, both hashes, target and expiry to the Admin.
+   POST the exact returned `DoorQuote` to `/api/managed-motel/assemble` only after
+   approval. A quote lasts five minutes. Only the most recent quote lives in
+   memory. A restart discards it. Set the client timeout to ten minutes.
+3. The service consumes the quote before writes, checks the provider and pad,
+   then re-quotes on the destination simulator. A price change prevents purchase.
+   It uploads the object and reader atlas, reuses seven material assets, writes
+   four cards and five Mono scripts, and starts only the fixture. It takes the
+   tagged object into Objects and copies it into the provider, retaining the original.
+   A successful receipt identifies the build, provider, versioned name, inventory
+   item, asset, provider item and whether the bot returned.
+4. Munibase requires a separate provider report for that asset and explicit
+   release before new placements. A simulator acknowledgement of a material
+   write still requires visual acceptance on a disposable placement.
+
+## Recovery
+
+Any missing reply, incomplete receipt, failed return or disagreement is an
+inspection stop. **Never retry a purchase automatically.** Check the bot's location,
+wallet history, Objects and Textures folders, provider inventory and pad. The
+temporary name or description is `Thornmere ` followed by the quote UUID without
+hyphens. The finished name is `Munibase Motel vN`. A mesh fee can be incurred
+even if the texture or subsequent assembly fails. Leave uncertain objects in
+place for the operator. Resolve the incident in Munibase before requesting
+another revision. Changing any pinned input requires a fresh review.

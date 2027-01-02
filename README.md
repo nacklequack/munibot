@@ -403,6 +403,13 @@ then copies that verified receipt only to an exact managed scanner with exact bu
 markers. See [scanner artifact relay](docs/artifact-relay.md) for the evidence boundary,
 request/receipt contract, retry rules, and controlled canary.
 
+### Managed Thornmere doors
+
+The [Thornmere assembly pilot](docs/managed-motel.md) takes one approved Crucible
+package and a matching Munibase placement kit. The two calls require
+`sl.motel.assemble`. Assembly can spend L$, move the bot and create inventory.
+Leave the pilot unconfigured until its provider and assembly area are ready.
+
 ## Wallet
 
 Fetch the current in-world Linden balance:

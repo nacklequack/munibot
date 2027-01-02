@@ -18,6 +18,7 @@ public static class AuthScopes
     public const string ObjectInteract = "sl.object.interact";
     public const string TextureUpload = "sl.texture.upload";
     public const string InventoryGive = "sl.inventory.give";
+    public const string ManagedMotel = "sl.motel.assemble";
     public const string InventoryRez = "sl.inventory.rez";
     public const string TaskInventoryWrite = "sl.inventory.task.write";
     public const string ArtifactRelay = "sl.inventory.artifact.relay";

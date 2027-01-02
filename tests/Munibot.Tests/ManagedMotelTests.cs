@@ -1,0 +1,178 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using OpenMetaverse.StructuredData;
+using Xunit;
+
+namespace Munibot.Tests;
+
+public sealed class ManagedMotelTests
+{
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class Grid : IMotelGrid
+    {
+        public Guid Avatar { get; set; } = Guid.NewGuid();
+        public int Writes;
+        public bool Fail;
+        public Task<(int Mesh, int Display)> PricesAsync(DoorPackage package, Guid id, CancellationToken ct)
+            => Task.FromResult((11, 0));
+        public async Task<DoorResult> BuildAsync(DoorBuild build, DoorPackage package, DoorQuote quote,
+            MotelApproval approval, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Writes);
+            await Task.Yield();
+            if (Fail) throw new TimeoutException();
+            return new(quote.Id, build.Provider, build.Name, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), true);
+        }
+    }
+
+    private readonly Grid grid = new();
+    private readonly Clock clock = new();
+    private readonly DoorBuild request;
+    private readonly IConfiguration settings;
+    private readonly ManagedMotel service;
+
+    public ManagedMotelTests()
+    {
+        var package = new DoorPackage("thornmere/1", [1], [.1765f, 1.4005f, 2.68495f],
+            ["00 Address","01 Ruler","02 Inlay","03 Lamps","04 Hardware","05 Reader","06 Backing","07 Paint"],
+            [Guid.Empty, .. Enumerable.Range(0, 7).Select(_ => Guid.NewGuid())], [1], "sample");
+        request = new(grid.Avatar, Guid.NewGuid(), "Thornmere", [20, 20, 25], 1,
+            JsonSerializer.SerializeToUtf8Bytes(package), MotelApproval.Names.ToDictionary(n => n, _ => new byte[] { 1 }));
+        settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ManagedMotel:Provider"] = request.Provider.ToString(),
+            ["ManagedMotel:PackageHash"] = request.PackageHash,
+            ["ManagedMotel:KitHash"] = request.KitHash,
+            ["ManagedMotel:X"] = "20", ["ManagedMotel:Y"] = "23", ["ManagedMotel:Z"] = "25"
+        }).Build();
+        service = new(grid, clock, settings);
+    }
+
+    [Fact]
+    public async Task OnlyExactUnexpiredQuoteMayBeSpentOnce()
+    {
+        var quote = await service.QuoteAsync(request, default);
+        Assert.Equal(0, grid.Writes);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote with { MeshFee = 0 }, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote with { Provider = Guid.NewGuid() }, default));
+        clock.Now = quote.Expires;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote, default));
+        quote = await service.QuoteAsync(request, default);
+        var outcomes = await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+        {
+            try { await service.AssembleAsync(quote, default); return true; }
+            catch (InvalidOperationException) { return false; }
+        }));
+        Assert.Single(outcomes.Where(x => x));
+        Assert.Equal(1, grid.Writes);
+    }
+
+    [Fact]
+    public async Task NeverRetryAnAmbiguousPurchase()
+    {
+        var quote = await service.QuoteAsync(request, default);
+        grid.Fail = true;
+        await Assert.ThrowsAsync<TimeoutException>(() => service.AssembleAsync(quote, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote, default));
+        Assert.Equal(1, grid.Writes);
+    }
+
+    [Fact]
+    public async Task RejectsUnapprovedPackageProviderAgentAndChangedScript()
+    {
+        foreach (var bad in new[] { request with { Provider = Guid.NewGuid() }, request with { Bot = Guid.NewGuid() },
+            request with { Region = "Other" }, request with { Position = [20, 23, 25] }, request with { Package = [1] } })
+            await Assert.ThrowsAsync<InvalidDataException>(() => service.QuoteAsync(bad, default));
+        var quote = await service.QuoteAsync(request, default);
+        request.Kit["munibase-door.lsl"] = [2];
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.AssembleAsync(quote, default));
+        Assert.Equal(0, grid.Writes);
+    }
+
+    [Fact]
+    public async Task RequireBothIntegerQuotesAndRejectChangedPrices()
+    {
+        var price = new OSDMap { ["state"] = "upload", ["uploader"] = "https://test.invalid/upload" };
+        Assert.Throws<InvalidDataException>(() => MotelUpload.ReadQuote(price));
+        price["upload_price"] = "0";
+        Assert.Throws<InvalidDataException>(() => MotelUpload.ReadQuote(price));
+        price["upload_price"] = 0;
+        var free = MotelUpload.ReadQuote(price);
+        var quote = await service.QuoteAsync(request, default);
+        MotelUpload.RequirePrice(new(free with { Fee = 11 }, free), quote);
+        Assert.Throws<InvalidOperationException>(() => MotelUpload.RequirePrice(new(free, free with { Fee = 11 }), quote));
+    }
+
+    [Theory]
+    [InlineData("/api/managed-motel/quote")]
+    [InlineData("/API/MANAGED-MOTEL/assemble/")]
+    public void AnonymousDevelopmentNeverEnablesAssembly(string path)
+    {
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.Path = path;
+        Assert.False(MunibotAuthentication.TryAuthenticate(http, new BotConfig(), out _));
+    }
+
+    [Fact]
+    public async Task ChangingThePadInvalidatesApprovalAndARebootForgetsIt()
+    {
+        var quote = await service.QuoteAsync(request, default);
+        settings["ManagedMotel:X"] = "21";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AssembleAsync(quote, default));
+        settings["ManagedMotel:X"] = "20";
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new ManagedMotel(grid, clock, settings).AssembleAsync(quote, default));
+        Assert.Equal(0, grid.Writes);
+    }
+
+    [Fact]
+    public void UploadUsesOneConvexInstanceWithEightFacesAndNoExtraTextures()
+    {
+        var package = JsonSerializer.Deserialize<DoorPackage>(request.Package)!;
+        var resources = MotelUpload.Resources(package);
+        var instance = Assert.IsType<OSDMap>(Assert.Single((OSDArray)resources["instance_list"]));
+        Assert.Equal(2, instance["physics_shape_type"].AsInteger());
+        Assert.Equal(8, ((OSDArray)instance["face_list"]).Count);
+        Assert.Equal(package.Mesh, Assert.Single((OSDArray)resources["mesh_list"]).AsBinary());
+        Assert.Empty((OSDArray)resources["texture_list"]);
+    }
+
+    [Fact]
+    public async Task AssemblyIsNotGrantedByInventoryOrTexturePermissions()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(new BotConfig { Tokens = [
+            new() { Id = "stock", Value = "test-stock", Scopes = [AuthScopes.InventoryRez, AuthScopes.TextureUpload, AuthScopes.TaskInventoryWrite] },
+            new() { Id = "assembly", Value = "test-build", Scopes = [AuthScopes.ManagedMotel] }] });
+        builder.Services.AddSingleton(service);
+        await using var app = builder.Build();
+        app.MapManagedMotel();
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+        const string url = "/api/managed-motel/quote";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync(url, request)).StatusCode);
+        http.DefaultRequestHeaders.Add("X-Munibot-Token", "test-stock");
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync(url, request)).StatusCode);
+        http.DefaultRequestHeaders.Clear();
+        http.DefaultRequestHeaders.Add("X-Munibot-Token", "test-build");
+        var quote = await (await http.PostAsJsonAsync(url, request)).Content.ReadFromJsonAsync<DoorQuote>();
+        Assert.NotNull(quote);
+        Assert.Equal(HttpStatusCode.OK, (await http.PostAsJsonAsync("/api/managed-motel/assemble", quote)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync("/api/managed-motel/assemble", quote)).StatusCode);
+        Assert.Equal(1, grid.Writes);
+    }
+}

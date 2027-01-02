@@ -106,6 +106,8 @@ public sealed class RequestDiagnosticsMiddlewareTests
     }
 
     [Theory]
+    [InlineData("/api/managed-motel/quote")]
+    [InlineData("/api/managed-motel/assemble")]
     [InlineData("/api/inventory/artifact-offers/6f37bec7-a7bb-44cb-8a80-f511807858df")]
     [InlineData("/api/objects/6f37bec7-a7bb-44cb-8a80-f511807858df/inventory/artifacts/992dd7cc-9813-42dd-b759-ceeafc4fd6e7")]
     public async Task InvokeAsync_ForArtifactRelayPath_SkipsPrivateDiagnostics(string path)

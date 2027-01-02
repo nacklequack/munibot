@@ -12,6 +12,7 @@ public sealed class RequestDiagnosticsMiddleware(
     {
         if (!config.Diagnostics.LogApiCalls || IsProbePath(context.Request.Path) ||
             RentalGroupPreviewEndpoints.IsPreview(context.Request.Path) ||
+            context.Request.Path.StartsWithSegments(ManagedMotelEndpoints.Prefix) ||
             TaskInventoryEndpoints.IsSensitivePath(context.Request.Path) ||
             ArtifactRelayEndpoints.IsSensitivePath(context.Request.Path))
         {
