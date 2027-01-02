@@ -20,6 +20,7 @@ public static class MunibotAuthentication
         if (configuredTokens.Count == 0)
         {
             if (RentalGroupPreviewEndpoints.IsPreview(context.Request.Path) ||
+                context.Request.Path.StartsWithSegments(ManagedMotelEndpoints.Prefix) ||
                 TaskInventoryEndpoints.IsSensitivePath(context.Request.Path) ||
                 ActiveGroupEndpoints.IsActiveGroupPath(context.Request.Path) ||
                 ArtifactRelayEndpoints.IsSensitivePath(context.Request.Path)) return false;

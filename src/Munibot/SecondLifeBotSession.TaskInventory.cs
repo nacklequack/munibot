@@ -26,7 +26,7 @@ public sealed partial class SecondLifeBotSession
 
     private async Task<T> InTaskInventoryAsync<T>(string objectUuid, string region, Vector3Dto position,
         Func<ITaskInventoryTarget, CancellationToken, Task<T>> action, CancellationToken ct,
-        bool suppressSensitiveDiagnostics = false)
+        bool suppressSensitiveDiagnostics = false, TimeSpan? timeoutOverride = null)
     {
         if (!UUID.TryParse(objectUuid, out var objectId) || objectId == UUID.Zero)
             throw new ArgumentException("Object UUID must be a nonzero UUID.");
@@ -35,7 +35,7 @@ public sealed partial class SecondLifeBotSession
         if (!IsOnline) throw new TaskInventoryException("bot_offline", "Munibot is not logged in.", true);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(config.Api.TaskInventoryTimeoutSeconds));
+        timeout.CancelAfter(timeoutOverride ?? TimeSpan.FromSeconds(config.Api.TaskInventoryTimeoutSeconds));
         var token = timeout.Token;
         await _teleportLock.WaitAsync(token);
         try

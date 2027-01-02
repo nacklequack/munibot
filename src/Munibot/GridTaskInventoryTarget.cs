@@ -9,6 +9,7 @@ internal sealed class GridTaskInventoryTarget(
     Primitive primitive,
     ILogger logger) : ITaskInventoryTarget
 {
+    internal Primitive Target => primitive;
     private readonly TaskInventoryExperience experiences = new(
         name => simulator.Caps?.CapabilityURI(name),
         async (uri, ct) =>
@@ -226,7 +227,7 @@ internal sealed class GridTaskInventoryTarget(
             true, true);
     }
 
-    private Task<Primitive.ObjectProperties> ReadPropertiesAsync(CancellationToken ct) =>
+    internal Task<Primitive.ObjectProperties> ReadPropertiesAsync(CancellationToken ct) =>
         new TaskInventoryReadRetry().RunAsync(ReadPropertiesOnceAsync, "object_properties_timeout",
             "Object permission inspection timed out. Inspect the target before retrying.", ct);
 
@@ -248,7 +249,7 @@ internal sealed class GridTaskInventoryTarget(
         finally { client.Objects.ObjectPropertiesFamily -= OnProperties; }
     }
 
-    private async Task<List<InventoryItem>> ReadInventoryAsync(CancellationToken ct)
+    internal async Task<List<InventoryItem>> ReadInventoryAsync(CancellationToken ct)
     {
         EnsureSimulator();
         var items = await new TaskInventoryReadRetry().RunAsync(
@@ -263,7 +264,7 @@ internal sealed class GridTaskInventoryTarget(
         return snapshot;
     }
 
-    private Task<bool> ReadRunningAsync(InventoryItem item, CancellationToken ct) =>
+    internal Task<bool> ReadRunningAsync(InventoryItem item, CancellationToken ct) =>
         new TaskInventoryReadRetry().RunAsync(token => ReadRunningOnceAsync(item.UUID, token), "script_state_timeout",
             $"Script running-state read timed out for {item.Name}. Inspect the target before retrying.", ct);
 
